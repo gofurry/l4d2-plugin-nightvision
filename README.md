@@ -8,7 +8,7 @@ Personal white-light night vision and shared flares for living human Survivors i
 | --- | --- |
 | 1 | Toggle personal night vision |
 | 2–4 | Increase, decrease or reset personal range across eight levels from 125 to 1000 |
-| 5 | Carry one lit flare on your back |
+| 5 | Carry one lit flare at your rear hip |
 | 6 | Throw a flare toward your crosshair |
 | 7 | Cycle warm orange, red-orange and white-orange for your next flare |
 | 9 | Close the menu |
@@ -17,7 +17,7 @@ The game uses its slot bindings for the number keys. If 6, 7 or 9 are unbound, u
 
 You start with two flares. Carrying or throwing uses one after successful creation, and you regain one every 600 seconds by default, up to two. Carrying and throwing are independent, and you can carry one at a time. Flare stock, refill progress and color persist through map changes for your current connection.
 
-Flares use stock game assets and last 120 seconds by default. A carried flare clears on death or Idle. A thrown flare bounces, lights the area after landing and keeps burning if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
+Flares last 60 seconds by default. Both use the stock dropped flashlight as a single-piece flare substitute, with the glow at its lens. A carried flare clears on death or Idle. A thrown flare tumbles, bounces, lights the area after landing and keeps burning if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
 
 ## Install
 
@@ -29,7 +29,13 @@ If you also run L4D2 Players, set `sm_l4dp_nightvision_enabled 0` in its configu
 
 ## Configuration
 
-SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. If you already have this file, add the five flare settings below or back up the file and let SourceMod regenerate it.
+SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. Existing files keep their saved values. To use the updated defaults after upgrading, change these three lines in the file and run the same commands in the server console to apply them immediately.
+
+```text
+sm_nv_flare_duration 60.0
+sm_nv_flare_carry_distance 300.0
+sm_nv_flare_throw_distance 500.0
+```
 
 | CVar | Default | Controls |
 | --- | ---: | --- |
@@ -38,9 +44,9 @@ SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. If you alre
 | `sm_nv_doubletap` | `0.30` | Double-tap window in seconds, minimum `0.01`. |
 | `sm_nv_flare_enabled` | `1` | Flare switch. Setting it to `0` removes active flares immediately. |
 | `sm_nv_flare_recharge` | `600.0` | Seconds per new refill cycle. A refill already scheduled keeps its deadline. |
-| `sm_nv_flare_duration` | `120.0` | Lifetime in seconds for new flares. |
-| `sm_nv_flare_carry_distance` | `500.0` | Light radius of new carried flares. |
-| `sm_nv_flare_throw_distance` | `1000.0` | Light radius of new thrown flares. |
+| `sm_nv_flare_duration` | `60.0` | Lifetime in seconds for new flares. |
+| `sm_nv_flare_carry_distance` | `300.0` | Light radius of new carried flares. |
+| `sm_nv_flare_throw_distance` | `500.0` | Light radius of new thrown flares. |
 
 ## Build on Windows
 
@@ -57,7 +63,7 @@ The `.smx` files go to `dist/sourcemod-1.11/` and `dist/sourcemod-1.12/`. Warnin
 
 ## Compatibility
 
-The carried flare uses the stock `medkit` attachment. A custom Survivor model without that attachment cannot carry a flare. Stock thrown-flare smoke retains its original color. Throw physics collides with the map's static geometry. Two-human shared visibility, personal light isolation and compatibility with the target server's plugin set require separate in-game checks.
+The carried flare uses the stock `pills` attachment. A custom Survivor model needs that attachment to carry a flare. Stock thrown-flare smoke retains its original color. The engine drives flight and rotation, and a hull trace handles bounces against static map geometry. Carry placement, flight smoothness and close-range brightness require in-game checks, along with shared visibility, personal light isolation and server plugin compatibility.
 
 ## License
 

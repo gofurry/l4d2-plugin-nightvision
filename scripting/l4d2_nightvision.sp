@@ -18,14 +18,15 @@
 #define MAX_DISTANCE_LEVEL 8
 #define MAX_DISTANCE (DISTANCE_STEP * MAX_DISTANCE_LEVEL)
 #define FLARE_STOCK_MAX 2
-#define FLARE_MODEL "models/props_lighting/light_flares.mdl"
+#define FLARE_MODEL "models/props_lighting/flashlight_dropped_01.mdl"
 #define FLARE_SPRITE "sprites/glow01.vmt"
 #define FLARE_PARTICLE "flare_burning"
 #define FLARE_SOUND "ambient/fire/fire_small_loop2.wav"
-#define FLARE_ATTACHMENT "medkit"
+#define FLARE_ATTACHMENT "pills"
 #define FLARE_SPEED 440.0
-#define FLARE_GRAVITY 600.0
-#define MAX_PHYSICS_STEPS 4
+#define FLARE_GRAVITY_SCALE 0.75
+#define COLLISION_GROUP_DEBRIS 1
+#define EFL_NO_GAME_PHYSICS_SIMULATION (1 << 23)
 
 public Plugin myinfo =
 {
@@ -44,6 +45,7 @@ ConVar g_FlareRecharge;
 ConVar g_FlareDuration;
 ConVar g_CarryDistance;
 ConVar g_ThrowDistance;
+ConVar g_ServerGravity;
 
 int g_LightRef[MAXPLAYERS + 1];
 int g_PersonalLevel[MAXPLAYERS + 1]; // Zero uses the server default.
@@ -77,7 +79,6 @@ enum struct Flare
     int carrier; // Only carried flares are associated with a client slot.
     Handle expiry;
     bool moving;
-    float velocity[3];
 }
 
 ArrayList g_Flares;
@@ -87,6 +88,7 @@ int g_MovingFlares;
 int g_LastPhysicsTick;
 static const float g_FlareMins[3] = {-2.0, -2.0, -2.0};
 static const float g_FlareMaxs[3] = {2.0, 2.0, 2.0};
+static const float g_FlareTip[3] = {0.0, 5.2, 1.65}; // Stock flashlight lens, in model space.
 
 public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errorLength)
 {
@@ -124,12 +126,13 @@ public void OnPluginStart()
         0, true, 0.0, true, 1.0);
     g_FlareRecharge = CreateConVar("sm_nv_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
         0, true, 1.0);
-    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
+    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "60.0", "Lifetime of each new flare in seconds.",
         0, true, 1.0);
-    g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "500.0", "Light radius of new carried flares.",
+    g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "300.0", "Light radius of new carried flares.",
         0, true, 1.0);
-    g_ThrowDistance = CreateConVar("sm_nv_flare_throw_distance", "1000.0", "Light radius of new thrown flares.",
+    g_ThrowDistance = CreateConVar("sm_nv_flare_throw_distance", "500.0", "Light radius of new thrown flares.",
         0, true, 1.0);
+    g_ServerGravity = FindConVar("sv_gravity");
     g_Enabled.AddChangeHook(OnEnabledChanged);
     g_Distance.AddChangeHook(OnDistanceChanged);
     g_FlareEnabled.AddChangeHook(OnFlareEnabledChanged);
@@ -611,7 +614,7 @@ void UseFlare(int client, bool carry)
 
     if (!CreateFlare(client, carry, supply.color))
     {
-        PrintToChat(client, carry ? "[夜视仪] 无法在背部附着照明弹。" : "[夜视仪] 无法发射照明弹。");
+        PrintToChat(client, carry ? "[夜视仪] 无法在后腰附着照明弹。" : "[夜视仪] 无法发射照明弹。");
         return;
     }
 
@@ -663,8 +666,8 @@ bool CreateFlare(int client, bool carry, int color)
     }
 
     Flare flare;
-    float origin[3];
-    if (carry ? !GetCarryOrigin(client, origin) : !GetThrowOrigin(client, origin, flare.velocity))
+    float origin[3], velocity[3], angles[3];
+    if (carry ? !GetCarryOrigin(client, origin) : !GetThrowOrigin(client, origin, velocity, angles))
     {
         return false;
     }
@@ -686,11 +689,15 @@ bool CreateFlare(int client, bool carry, int color)
         RemoveFlareParts(flare);
         return false;
     }
+    if (!carry && !StartThrownFlare(root, angles, velocity))
+    {
+        RemoveFlareParts(flare);
+        return false;
+    }
 
     GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", origin);
-    origin[2] += 5.0;
     flare.lightRef = CreateFlareLight(root, origin, color, carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue);
-    flare.spriteRef = CreateFlareSprite(root, origin, color, carry);
+    flare.spriteRef = CreateFlareSprite(root, origin, color);
     if (!carry)
     {
         flare.particleRef = CreateFlareParticle(root, origin);
@@ -740,10 +747,14 @@ int SpawnFlarePart(int entity, const float origin[3], int parent = 0)
         return 0;
     }
     ActivateEntity(entity);
-    if (parent != 0 && !ParentFlarePart(entity, parent))
+    if (parent != 0)
     {
-        RemoveFlarePart(ref);
-        return 0;
+        if (!ParentFlarePart(entity, parent))
+        {
+            RemoveFlarePart(ref);
+            return 0;
+        }
+        TeleportEntity(entity, g_FlareTip, NULL_VECTOR, NULL_VECTOR);
     }
     return ref;
 }
@@ -758,7 +769,7 @@ int CreateFlareLight(int parent, const float origin[3], int color, float radius)
     char value[24];
     Format(value, sizeof(value), "%s 255", g_PaletteRGB[color]);
     DispatchKeyValue(entity, "_light", value);
-    DispatchKeyValue(entity, "brightness", "1");
+    DispatchKeyValue(entity, "brightness", "0");
     DispatchKeyValue(entity, "style", "0");
     FloatToString(radius, value, sizeof(value));
     DispatchKeyValue(entity, "distance", value);
@@ -770,7 +781,7 @@ int CreateFlareLight(int parent, const float origin[3], int color, float radius)
     return ref;
 }
 
-int CreateFlareSprite(int parent, const float origin[3], int color, bool carry)
+int CreateFlareSprite(int parent, const float origin[3], int color)
 {
     int entity = CreateEntityByName("env_sprite");
     if (entity == -1)
@@ -781,8 +792,8 @@ int CreateFlareSprite(int parent, const float origin[3], int color, bool carry)
     DispatchKeyValue(entity, "rendercolor", g_PaletteRGB[color]);
     DispatchKeyValue(entity, "spawnflags", "1"); // Start on.
     DispatchKeyValue(entity, "rendermode", "5"); // Additive.
-    DispatchKeyValue(entity, "renderamt", carry ? "70" : "75");
-    DispatchKeyValue(entity, "scale", carry ? "0.12" : "0.16");
+    DispatchKeyValue(entity, "renderamt", "45");
+    DispatchKeyValue(entity, "scale", "0.09");
     return SpawnFlarePart(entity, origin, parent);
 }
 
@@ -889,17 +900,22 @@ bool AttachCarriedFlare(int entity, int client)
     {
         return false;
     }
-    static const float offset[3] = {2.0, 2.0, 7.0};
-    static const float angles[3] = {25.0, 90.0, -90.0};
-    TeleportEntity(entity, offset, angles, NULL_VECTOR);
+    static const float offset[3] = {-6.0, -3.0, -3.0};
+    static const float zoeyOffset[3] = {4.5, 4.0, -3.0};
+    static const float angles[3] = {0.0, 0.0, 80.0}; // The model's +Y end points up.
+    char model[PLATFORM_MAX_PATH];
+    GetClientModel(client, model, sizeof(model));
+    // Zoey's pills socket is on the pelvis and its horizontal axes face the other way.
+    TeleportEntity(entity, StrEqual(model, "models/survivors/survivor_teenangst.mdl", false)
+        ? zoeyOffset : offset, angles, NULL_VECTOR);
     return true;
 }
 
 // Thrown flare
 
-bool GetThrowOrigin(int client, float origin[3], float velocity[3])
+bool GetThrowOrigin(int client, float origin[3], float velocity[3], float angles[3])
 {
-    float angles[3], eye[3], forwardEnd[3];
+    float eye[3], forwardEnd[3];
     GetClientEyePosition(client, eye);
     GetClientEyeAngles(client, angles);
     GetAngleVectors(angles, velocity, NULL_VECTOR, NULL_VECTOR);
@@ -923,6 +939,38 @@ bool GetThrowOrigin(int client, float origin[3], float velocity[3])
         }
     }
     ScaleVector(velocity, FLARE_SPEED);
+    angles[0] = 0.0;
+    angles[1] -= 90.0; // Aim the model's +Y axis forwards.
+    angles[2] = 15.0;
+    return true;
+}
+
+bool StartThrownFlare(int root, const float angles[3], const float velocity[3])
+{
+    static const float spin[3] = {0.0, 75.0, 540.0};
+    SetEntityFlags(root, GetEntityFlags(root) & ~FL_STATICPROP);
+    SetEntityCollisionGroup(root, COLLISION_GROUP_DEBRIS);
+    SetEntityGravity(root, FLARE_GRAVITY_SCALE);
+    SetEntPropVector(root, Prop_Data, "m_vecAngVelocity", spin);
+    TeleportEntity(root, NULL_VECTOR, angles, velocity);
+    return SetFlareInFlight(root, true);
+}
+
+bool SetFlareInFlight(int root, bool inFlight)
+{
+    SetEntProp(root, Prop_Send, "movetype", inFlight ? MOVETYPE_FLYGRAVITY : MOVETYPE_NONE);
+    int flags = GetEntProp(root, Prop_Data, "m_iEFlags");
+    SetEntProp(root, Prop_Data, "m_iEFlags", inFlight
+        ? flags & ~EFL_NO_GAME_PHYSICS_SIMULATION : flags | EFL_NO_GAME_PHYSICS_SIMULATION);
+
+    // Writing movetype does not refresh the engine's simulation list. A native
+    // animation think does; the model's non-looping, one-frame idle can end immediately.
+    SetVariantString("idle");
+    if (!AcceptEntityInput(root, "SetAnimation"))
+    {
+        return false;
+    }
+    SetEntPropFloat(root, Prop_Send, "m_flCycle", 1.0);
     return true;
 }
 
@@ -938,17 +986,13 @@ public void OnGameFrame()
         return;
     }
     int tick = GetGameTickCount();
-    int steps = tick - g_LastPhysicsTick;
-    if (steps <= 0)
+    if (tick == g_LastPhysicsTick)
     {
         return;
     }
     g_LastPhysicsTick = tick;
-    if (steps > MAX_PHYSICS_STEPS)
-    {
-        steps = MAX_PHYSICS_STEPS;
-    }
     float dt = GetTickInterval();
+    float gravity = g_ServerGravity.FloatValue * FLARE_GRAVITY_SCALE;
     Flare flare;
     for (int index = g_Flares.Length - 1; index >= 0; index--)
     {
@@ -963,47 +1007,72 @@ public void OnGameFrame()
             DestroyFlare(index);
             continue;
         }
-        for (int step = 0; step < steps && flare.moving; step++)
+        if (CheckFlareImpact(root, dt, gravity))
         {
-            flare.moving = StepThrownFlare(root, flare.velocity, dt);
-        }
-        if (!flare.moving)
-        {
+            flare.moving = false;
             g_MovingFlares--;
+            g_Flares.SetArray(index, flare, sizeof(Flare));
         }
-        g_Flares.SetArray(index, flare, sizeof(Flare));
     }
 }
 
-bool StepThrownFlare(int root, float velocity[3], float dt)
+// Let the engine advance and interpolate the non-solid prop. Sweep its next step
+// against the world so a collision never requires a solid prop in player/use traces.
+bool CheckFlareImpact(int root, float dt, float gravity)
 {
-    float origin[3], end[3];
+    float origin[3], velocity[3], end[3];
     GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", origin);
-    velocity[2] -= FLARE_GRAVITY * dt;
+    GetEntPropVector(root, Prop_Data, "m_vecVelocity", velocity);
     for (int axis = 0; axis < 3; axis++)
     {
         end[axis] = origin[axis] + velocity[axis] * dt;
     }
+    end[2] -= 0.5 * gravity * dt * dt;
     TR_TraceHullFilter(origin, end, g_FlareMins, g_FlareMaxs, MASK_SOLID_BRUSHONLY, TraceFlareWorld);
     if (TR_StartSolid())
     {
+        StopThrownFlare(root, origin);
+        return true;
+    }
+    if (!TR_DidHit())
+    {
         return false;
     }
+    velocity[2] -= gravity * dt * TR_GetFraction();
     TR_GetEndPosition(end);
-    bool moving = true;
-    if (TR_DidHit())
+    float normal[3];
+    TR_GetPlaneNormal(INVALID_HANDLE, normal);
+    float normalSpeed = GetVectorDotProduct(velocity, normal);
+    for (int axis = 0; axis < 3; axis++)
     {
-        float normal[3];
-        TR_GetPlaneNormal(INVALID_HANDLE, normal);
-        float normalSpeed = GetVectorDotProduct(velocity, normal);
-        for (int axis = 0; axis < 3; axis++)
-        {
-            // Dampen the tangent along the surface and reflect the normal component.
-            velocity[axis] = 0.68 * (velocity[axis] - normalSpeed * normal[axis]) - 0.42 * normalSpeed * normal[axis];
-            end[axis] += 0.15 * normal[axis];
-        }
-        moving = normal[2] <= 0.65 || GetVectorLength(velocity) >= 35.0;
+        // Dampen the tangent and reflect the component into the surface.
+        velocity[axis] = 0.68 * (velocity[axis] - normalSpeed * normal[axis]) - 0.42 * normalSpeed * normal[axis];
+        end[axis] += 0.15 * normal[axis];
     }
-    TeleportEntity(root, end, NULL_VECTOR, NULL_VECTOR);
-    return moving;
+    if (normal[2] > 0.65 && GetVectorLength(velocity) < 35.0)
+    {
+        if (normal[2] > 0.99)
+        {
+            end[2] += g_FlareMins[2]; // Remove the hull clearance over flat floors.
+        }
+        StopThrownFlare(root, end);
+        return true;
+    }
+    float spin[3];
+    GetEntPropVector(root, Prop_Data, "m_vecAngVelocity", spin);
+    ScaleVector(spin, 0.7);
+    SetEntPropVector(root, Prop_Data, "m_vecAngVelocity", spin);
+    TeleportEntity(root, end, NULL_VECTOR, velocity);
+    return false;
+}
+
+void StopThrownFlare(int root, const float origin[3])
+{
+    float angles[3];
+    GetEntPropVector(root, Prop_Data, "m_angRotation", angles);
+    angles[0] = 0.0;
+    angles[2] = 0.0;
+    SetFlareInFlight(root, false);
+    SetEntPropVector(root, Prop_Data, "m_vecAngVelocity", {0.0, 0.0, 0.0});
+    TeleportEntity(root, origin, angles, {0.0, 0.0, 0.0});
 }
