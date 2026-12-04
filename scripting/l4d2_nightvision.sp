@@ -25,7 +25,8 @@
 #define FLARE_PARTICLE "flare_burning"
 #define FLARE_SOUND "ambient/fire/fire_small_loop2.wav"
 #define FLARE_ATTACHMENT "pills"
-#define FLARE_SPEED 440.0
+#define FLARE_SPEED 720.0
+#define FLARE_LIFT 160.0
 #define SOLID_BSP 1
 
 public Plugin myinfo =
@@ -1062,7 +1063,9 @@ bool GetThrowOrigin(int client, float origin[3], float velocity[3], float angles
         }
     }
     ScaleVector(velocity, FLARE_SPEED);
-    angles[0] += 90.0; // Aim the physics carrier's local +Z axis forwards.
+    velocity[2] += FLARE_LIFT;
+    // Pitch the carrier's local +Z from vertical toward the launch velocity.
+    angles[0] = RadToDeg(ArcCosine(velocity[2] / GetVectorLength(velocity)));
     angles[2] = 0.0;
     return true;
 }
