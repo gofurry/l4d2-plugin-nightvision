@@ -25,6 +25,7 @@
 #define FLARE_SOUND "ambient/fire/fire_small_loop2.wav"
 #define FLARE_ATTACHMENT "pills"
 #define FLARE_SPEED 440.0
+#define SOLID_BSP 1
 
 public Plugin myinfo =
 {
@@ -55,6 +56,7 @@ bool g_MapActive;
 bool g_RoundActive;
 
 int g_CarriedRef[MAXPLAYERS + 1];
+bool g_ShowCarriedFlare[MAXPLAYERS + 1];
 static const char g_PaletteNames[][] = {"暖橙", "红橙", "白橙"};
 static const char g_PaletteRGB[][] = {"255 165 75", "255 65 30", "255 225 180"};
 
@@ -119,7 +121,7 @@ public void OnPluginStart()
         0, true, 0.0, true, 1.0);
     g_FlareRecharge = CreateConVar("sm_nv_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
         0, true, 1.0);
-    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "60.0", "Lifetime of each new flare in seconds.",
+    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
         0, true, 1.0);
     g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "300.0", "Light radius of new carried flares.",
         0, true, 1.0);
@@ -132,6 +134,7 @@ public void OnPluginStart()
     AutoExecConfig(true, "l4d2_nightvision");
 
     RegConsoleCmd("sm_nv", Command_NightVision, "Open or close the night vision menu.");
+    RegConsoleCmd("sm_nvpreview", Command_FlarePreview, "Show or hide your own carried flare model.");
 
     HookEvent("player_death", Event_PlayerDeath);
     HookEvent("player_team", Event_PlayerTeam);
@@ -182,6 +185,22 @@ public void OnClientDisconnect(int client)
 public Action Command_NightVision(int client, int args)
 {
     ToggleNightVisionMenu(client);
+    return Plugin_Handled;
+}
+
+public Action Command_FlarePreview(int client, int args)
+{
+    if (!IsHuman(client))
+    {
+        return Plugin_Handled;
+    }
+    if (g_CarriedRef[client] == 0 || EntRefToEntIndex(g_CarriedRef[client]) == INVALID_ENT_REFERENCE)
+    {
+        PrintToChat(client, "[夜视仪] 请先携带照明弹再开启预览。");
+        return Plugin_Handled;
+    }
+    g_ShowCarriedFlare[client] = !g_ShowCarriedFlare[client];
+    PrintToChat(client, g_ShowCarriedFlare[client] ? "[夜视仪] 携带模型预览已开启。" : "[夜视仪] 携带模型预览已关闭。");
     return Plugin_Handled;
 }
 
@@ -604,9 +623,17 @@ void UseFlare(int client, bool carry)
         return;
     }
 
-    if (!CreateFlare(client, carry, supply.color))
+    bool blocked = false;
+    if (!CreateFlare(client, carry, supply.color, blocked))
     {
-        PrintToChat(client, carry ? "[夜视仪] 无法在后腰附着照明弹。" : "[夜视仪] 无法发射照明弹。");
+        if (blocked)
+        {
+            PrintToChat(client, "[夜视仪] 发射位置被挡住，请远离障碍物。");
+        }
+        else
+        {
+            PrintToChat(client, carry ? "[夜视仪] 无法在后腰附着照明弹。" : "[夜视仪] 无法发射照明弹。");
+        }
         return;
     }
 
@@ -651,23 +678,29 @@ void PrecacheFlareAssets()
     }
 }
 
-bool CreateFlare(int client, bool carry, int color)
+bool CreateFlare(int client, bool carry, int color, bool &blocked)
 {
-    if (!g_FlareModelsReady || (!carry && !g_FlareParticleReady))
+    if (!g_FlareModelsReady)
     {
         return false;
     }
 
     Flare flare;
     float origin[3], velocity[3], angles[3];
-    if (carry ? !GetCarryOrigin(client, origin) : !GetThrowOrigin(client, origin, velocity, angles))
+    if (carry && !GetCarryOrigin(client, origin))
     {
+        return false;
+    }
+    if (!carry && !GetThrowOrigin(client, origin, velocity, angles))
+    {
+        blocked = true;
         return false;
     }
 
     int root = CreateEntityByName(carry ? "prop_dynamic_override" : "prop_physics_override");
     if (root == -1)
     {
+        LogError("Could not allocate a %s flare prop.", carry ? "carried" : "thrown");
         return false;
     }
     DispatchKeyValue(root, "model", carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL);
@@ -686,6 +719,7 @@ bool CreateFlare(int client, bool carry, int color)
     flare.rootRef = SpawnFlarePart(root, origin);
     if (flare.rootRef == 0)
     {
+        LogError("Could not spawn the %s flare model.", carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL);
         return false;
     }
     if (carry && !AttachCarriedFlare(root, client))
@@ -698,12 +732,13 @@ bool CreateFlare(int client, bool carry, int color)
     tip = carry ? g_CarriedFlareTip : g_ThrownFlareTip;
     flare.lightRef = CreateFlareLight(root, origin, tip, color, carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue);
     flare.spriteRef = CreateFlareSprite(root, origin, tip, color);
-    if (!carry)
+    if (!carry && g_FlareParticleReady)
     {
         flare.particleRef = CreateFlareParticle(root, origin);
     }
-    if (flare.lightRef == 0 || flare.spriteRef == 0 || (!carry && flare.particleRef == 0))
+    if (flare.lightRef == 0 || flare.spriteRef == 0)
     {
+        LogError("Could not attach the flare light or sprite.");
         RemoveFlareParts(flare);
         return false;
     }
@@ -722,6 +757,7 @@ bool CreateFlare(int client, bool carry, int color)
     if (carry)
     {
         flare.carrier = client;
+        g_ShowCarriedFlare[client] = false;
         g_CarriedRef[client] = flare.rootRef;
     }
     g_Flares.PushArray(flare, sizeof(Flare));
@@ -835,6 +871,7 @@ void DestroyFlare(int index, bool cancelTimer = true)
     if (flare.carrier != 0 && g_CarriedRef[flare.carrier] == flare.rootRef)
     {
         g_CarriedRef[flare.carrier] = 0;
+        g_ShowCarriedFlare[flare.carrier] = false;
     }
     if (cancelTimer)
     {
@@ -955,7 +992,8 @@ bool SetCarriedFlareVisibility(int client, const Flare flare)
 
 public Action TransmitCarriedFlareVisual(int entity, int client)
 {
-    return GetEntPropEnt(entity, Prop_Data, "m_hOwnerEntity") == client ? Plugin_Handled : Plugin_Continue;
+    return !g_ShowCarriedFlare[client] && GetEntPropEnt(entity, Prop_Data, "m_hOwnerEntity") == client
+        ? Plugin_Handled : Plugin_Continue;
 }
 
 // Thrown flare
@@ -972,7 +1010,7 @@ bool GetThrowOrigin(int client, float origin[3], float velocity[3], float angles
     {
         forwardEnd[axis] = eye[axis] + 18.0 * velocity[axis];
     }
-    TR_TraceHull(eye, forwardEnd, mins, maxs, MASK_SOLID_BRUSHONLY);
+    TR_TraceHullFilter(eye, forwardEnd, mins, maxs, MASK_SOLID_BRUSHONLY, TraceFlareSpawn);
     if (TR_StartSolid())
     {
         return false;
@@ -994,21 +1032,29 @@ bool GetThrowOrigin(int client, float origin[3], float velocity[3], float angles
     return true;
 }
 
+public bool TraceFlareSpawn(int entity, int contentsMask, any data)
+{
+    return entity == 0 || (entity > MaxClients && HasEntProp(entity, Prop_Data, "m_nSolidType")
+        && GetEntProp(entity, Prop_Data, "m_nSolidType") == SOLID_BSP);
+}
+
 bool StartThrownFlare(int root, const float velocity[3])
 {
-    if (GetEntityMoveType(root) != MOVETYPE_VPHYSICS
-        || !SDKHookEx(root, SDKHook_ShouldCollide, IgnoreFlareInTraces))
+    if (GetEntityMoveType(root) != MOVETYPE_VPHYSICS)
     {
+        LogError("Thrown flare spawned without a VPhysics body (%s).", THROWN_FLARE_MODEL);
         return false;
     }
 
-    // These stock L4D2 VScript methods apply the launch impulses to the rigid body.
-    char script[192];
-    Format(script, sizeof(script),
-        "self.ApplyAbsVelocityImpulse(Vector(%.3f, %.3f, %.3f)); self.ApplyLocalAngularVelocityImpulse(Vector(300, 45, 70))",
-        velocity[0], velocity[1], velocity[2]);
-    SetVariantString(script);
-    return AcceptEntityInput(root, "RunScriptCode");
+    SDKHookEx(root, SDKHook_ShouldCollide, IgnoreFlareInTraces);
+    // TeleportEntity with only velocity sets the rigid body's linear velocity at launch.
+    TeleportEntity(root, NULL_VECTOR, NULL_VECTOR, velocity);
+    SetVariantString("self.ApplyLocalAngularVelocityImpulse(Vector(300, 45, 70))");
+    if (!AcceptEntityInput(root, "RunScriptCode"))
+    {
+        LogError("Thrown flare launch spin input is unavailable.");
+    }
+    return true;
 }
 
 public bool IgnoreFlareInTraces(int entity, int collisionGroup, int contentsMask, bool originalResult)

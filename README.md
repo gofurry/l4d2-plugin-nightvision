@@ -17,7 +17,9 @@ The game uses its slot bindings for the number keys. If 6, 7 or 9 are unbound, u
 
 You start with two flares. Carrying or throwing uses one after successful creation, and you regain one every 600 seconds by default, up to two. Carrying and throwing are independent, and you can carry one at a time. Flare stock, refill progress and color persist through map changes for your current connection.
 
-Flares last 60 seconds by default. The carried flare uses the stock flare model, positioned to expose the long rod at the rear hip. It clears on death or Idle. The thrown flare uses the stock dropped flashlight as its physics body, with the glow at its lens. It keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
+Flares last two minutes by default. The carried flare uses the stock flare model, positioned to expose the long rod at the rear hip. It clears on death or Idle. The thrown flare uses the stock dropped flashlight as its physics body, with the glow at its lens. It keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
+
+To see your own carried flare, pick option 5, switch to `thirdpersonshoulder` in the client console, then type `!nvpreview` in chat. Type `!nvpreview` again to hide it and use `firstperson` to return to the original view. The preview ends when the carried flare is removed.
 
 ## Install
 
@@ -32,7 +34,7 @@ If you also run L4D2 Players, set `sm_l4dp_nightvision_enabled 0` in its configu
 SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. Existing files keep their saved values. To use the updated defaults after upgrading, change these three lines in the file and run the same commands in the server console to apply them immediately.
 
 ```text
-sm_nv_flare_duration 60.0
+sm_nv_flare_duration 120.0
 sm_nv_flare_carry_distance 300.0
 sm_nv_flare_throw_distance 500.0
 ```
@@ -44,7 +46,7 @@ sm_nv_flare_throw_distance 500.0
 | `sm_nv_doubletap` | `0.30` | Double-tap window in seconds, minimum `0.01`. |
 | `sm_nv_flare_enabled` | `1` | Flare switch. Setting it to `0` removes active flares immediately. |
 | `sm_nv_flare_recharge` | `600.0` | Seconds per new refill cycle. A refill already scheduled keeps its deadline. |
-| `sm_nv_flare_duration` | `60.0` | Lifetime in seconds for new flares. |
+| `sm_nv_flare_duration` | `120.0` | Lifetime in seconds for new flares. |
 | `sm_nv_flare_carry_distance` | `300.0` | Light radius of new carried flares. |
 | `sm_nv_flare_throw_distance` | `500.0` | Light radius of new thrown flares. |
 
