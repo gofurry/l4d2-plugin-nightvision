@@ -20,6 +20,7 @@
 #define FLARE_STOCK_MAX 2
 #define CARRIED_FLARE_MODEL "models/props_lighting/light_flares.mdl"
 #define THROWN_FLARE_MODEL "models/props_lighting/flashlight_dropped_01.mdl"
+#define FLARE_PHYSICS_MODEL "models/props_junk/garbage_spraypaintcan01a_fullsheet.mdl"
 #define FLARE_SPRITE "sprites/glow01.vmt"
 #define FLARE_PARTICLE "flare_burning"
 #define FLARE_SOUND "ambient/fire/fire_small_loop2.wav"
@@ -72,6 +73,7 @@ StringMap g_FlareSupply; // Engine user IDs survive changelevel and identify a c
 enum struct Flare
 {
     int rootRef; // First field is the ArrayList lookup key.
+    int modelRef; // The thrown flare's visual model, when separate from the root.
     int lightRef;
     int spriteRef;
     int particleRef;
@@ -81,6 +83,7 @@ enum struct Flare
 
 ArrayList g_Flares;
 bool g_FlareModelsReady;
+bool g_FlarePhysicsModelReady;
 bool g_FlareParticleReady;
 static const float g_CarriedFlareTip[3] = {1.08, 1.46, 0.60}; // Long rod's exposed end, in model space.
 static const float g_ThrownFlareTip[3] = {0.0, 5.2, 1.65}; // Stock flashlight lens, in model space.
@@ -662,6 +665,7 @@ void PrecacheFlareAssets()
     int thrownModel = PrecacheModel(THROWN_FLARE_MODEL);
     int sprite = PrecacheModel(FLARE_SPRITE);
     g_FlareModelsReady = carriedModel > 0 && thrownModel > 0 && sprite > 0;
+    g_FlarePhysicsModelReady = PrecacheModel(FLARE_PHYSICS_MODEL) > 0;
     PrecacheSound(FLARE_SOUND);
 
     int table = FindStringTable("ParticleEffectNames");
@@ -697,44 +701,45 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
         return false;
     }
 
-    int root = CreateEntityByName(carry ? "prop_dynamic_override" : "prop_physics_override");
-    if (root == -1)
+    int carrier = 0;
+    if (!carry)
     {
-        LogError("Could not allocate a %s flare prop.", carry ? "carried" : "thrown");
-        return false;
+        flare.rootRef = CreateFlarePhysicsCarrier(origin, angles);
+        if (flare.rootRef == 0)
+        {
+            return false;
+        }
+        carrier = EntRefToEntIndex(flare.rootRef);
     }
-    DispatchKeyValue(root, "model", carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL);
+    int modelRef = CreateFlareModel(carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL, origin, carrier);
     if (carry)
     {
-        DispatchKeyValue(root, "solid", "0");
+        flare.rootRef = modelRef;
     }
     else
     {
-        DispatchKeyValueVector(root, "angles", angles);
-        DispatchKeyValue(root, "spawnflags", "518"); // Debris, no physics damage taken, no pickup.
-        DispatchKeyValue(root, "health", "0");
-        DispatchKeyValue(root, "nodamageforces", "1");
-        DispatchKeyValue(root, "massScale", "0.25");
+        flare.modelRef = modelRef;
     }
-    flare.rootRef = SpawnFlarePart(root, origin);
-    if (flare.rootRef == 0)
+    if (modelRef == 0)
     {
         LogError("Could not spawn the %s flare model.", carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL);
+        RemoveFlareParts(flare);
         return false;
     }
-    if (carry && !AttachCarriedFlare(root, client))
+    int model = EntRefToEntIndex(modelRef);
+    if (carry && !AttachCarriedFlare(model, client))
     {
         RemoveFlareParts(flare);
         return false;
     }
-    GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", origin);
+    GetEntPropVector(model, Prop_Data, "m_vecAbsOrigin", origin);
     float tip[3];
     tip = carry ? g_CarriedFlareTip : g_ThrownFlareTip;
-    flare.lightRef = CreateFlareLight(root, origin, tip, color, carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue);
-    flare.spriteRef = CreateFlareSprite(root, origin, tip, color);
-    if (!carry && g_FlareParticleReady)
+    flare.lightRef = CreateFlareLight(model, origin, tip, color, carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue);
+    flare.spriteRef = CreateFlareSprite(model, origin, tip, color);
+    if (g_FlareParticleReady)
     {
-        flare.particleRef = CreateFlareParticle(root, origin);
+        flare.particleRef = CreateFlareParticle(model, origin, tip);
     }
     if (flare.lightRef == 0 || flare.spriteRef == 0)
     {
@@ -742,7 +747,7 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
         RemoveFlareParts(flare);
         return false;
     }
-    if (carry ? !SetCarriedFlareVisibility(client, flare) : !StartThrownFlare(root, velocity))
+    if (carry && !SetCarriedFlareVisibility(client, flare))
     {
         RemoveFlareParts(flare);
         return false;
@@ -760,8 +765,30 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
         g_ShowCarriedFlare[client] = false;
         g_CarriedRef[client] = flare.rootRef;
     }
+    else
+    {
+        StartThrownFlare(carrier, velocity);
+    }
     g_Flares.PushArray(flare, sizeof(Flare));
     return true;
+}
+
+int CreateFlareModel(const char[] path, const float origin[3], int carrier)
+{
+    int entity = CreateEntityByName("prop_dynamic_override");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    DispatchKeyValue(entity, "model", path);
+    DispatchKeyValue(entity, "solid", "0");
+    int ref = SpawnFlarePart(entity, origin, carrier);
+    if (ref != 0 && carrier != 0)
+    {
+        // The flashlight's +Y axis follows the can's +Z axis. Center the mesh on the can.
+        TeleportEntity(entity, {0.0, 1.5, 0.0}, {0.0, 0.0, 90.0}, NULL_VECTOR);
+    }
+    return ref;
 }
 
 bool ParentFlarePart(int entity, int parent)
@@ -825,12 +852,12 @@ int CreateFlareSprite(int parent, const float origin[3], const float tip[3], int
     DispatchKeyValue(entity, "rendercolor", g_PaletteRGB[color]);
     DispatchKeyValue(entity, "spawnflags", "1"); // Start on.
     DispatchKeyValue(entity, "rendermode", "5"); // Additive.
-    DispatchKeyValue(entity, "renderamt", "45");
-    DispatchKeyValue(entity, "scale", "0.09");
+    DispatchKeyValue(entity, "renderamt", "110");
+    DispatchKeyValue(entity, "scale", "0.16");
     return SpawnFlarePart(entity, origin, parent, tip);
 }
 
-int CreateFlareParticle(int parent, const float origin[3])
+int CreateFlareParticle(int parent, const float origin[3], const float tip[3])
 {
     int entity = CreateEntityByName("info_particle_system");
     if (entity == -1)
@@ -838,10 +865,11 @@ int CreateFlareParticle(int parent, const float origin[3])
         return 0;
     }
     DispatchKeyValue(entity, "effect_name", FLARE_PARTICLE);
-    int ref = SpawnFlarePart(entity, origin, parent, g_ThrownFlareTip);
-    if (ref != 0)
+    int ref = SpawnFlarePart(entity, origin, parent, tip);
+    if (ref != 0 && !AcceptEntityInput(entity, "Start"))
     {
-        AcceptEntityInput(entity, "Start");
+        RemoveFlarePart(ref);
+        return 0;
     }
     return ref;
 }
@@ -860,6 +888,7 @@ void RemoveFlareParts(const Flare flare)
     RemoveFlarePart(flare.particleRef);
     RemoveFlarePart(flare.spriteRef);
     RemoveFlarePart(flare.lightRef);
+    RemoveFlarePart(flare.modelRef);
     RemoveFlarePart(flare.rootRef);
 }
 
@@ -943,14 +972,14 @@ bool AttachCarriedFlare(int entity, int client)
     // Attachment-space offsets and angles fitted against each stock survivor's mesh.
     // The long rod sits outside the rear hip and the short pieces sit inside the mesh.
     static const float poses[][2][3] = {
-        {{6.3, 3.0, 6.8}, {30.0, 140.0, -100.0}}, // Nick and models using the standard pose.
-        {{5.2, 2.0, 6.7}, {30.0, 140.0, -100.0}}, // Coach
-        {{4.8, 2.6, 8.0}, {30.0, 140.0, -115.0}}, // Ellis
-        {{4.6, 0.4, 4.3}, {6.4, 131.0, -90.8}},   // Rochelle
-        {{6.9, 2.0, 8.5}, {15.0, 120.0, -85.0}},  // Bill
-        {{7.5, 1.4, 6.6}, {15.0, 120.0, -85.0}},  // Francis
-        {{3.9, 1.4, 6.7}, {30.0, 120.0, -100.0}}, // Louis
-        {{-1.4, -5.8, 7.3}, {14.0, -60.0, -94.0}} // Zoey
+        {{6.63, 2.06, 5.90}, {14.0, 124.0, -100.0}}, // Nick and models using the standard pose.
+        {{5.72, 1.91, 6.70}, {22.0, 124.0, -100.0}}, // Coach
+        {{5.61, 3.37, 8.22}, {22.0, 124.0, -107.0}}, // Ellis
+        {{3.92, 0.34, 4.30}, {6.4, 131.0, -98.8}},   // Rochelle
+        {{6.12, 2.10, 8.59}, {15.0, 120.0, -93.0}},  // Bill
+        {{6.23, 2.25, 6.80}, {23.0, 112.0, -93.0}},  // Francis
+        {{3.90, 1.99, 6.69}, {30.0, 112.0, -100.0}}, // Louis
+        {{-1.54, -5.93, 7.30}, {14.0, -52.0, -94.0}} // Zoey
     };
     char model[PLATFORM_MAX_PATH];
     GetClientModel(client, model, sizeof(model));
@@ -981,13 +1010,20 @@ bool SetCarriedFlareVisibility(int client, const Flare flare)
     }
 
     // The owner still receives the shared light, independently of the hidden visuals.
-    int root = EntRefToEntIndex(flare.rootRef);
-    int sprite = EntRefToEntIndex(flare.spriteRef);
-    SetEntPropEnt(root, Prop_Data, "m_hOwnerEntity", client);
-    SetEntPropEnt(sprite, Prop_Data, "m_hOwnerEntity", client);
-    SDKHook(root, SDKHook_SetTransmit, TransmitCarriedFlareVisual);
-    SDKHook(sprite, SDKHook_SetTransmit, TransmitCarriedFlareVisual);
+    FilterCarriedFlareVisual(flare.rootRef, client);
+    FilterCarriedFlareVisual(flare.spriteRef, client);
+    if (flare.particleRef != 0)
+    {
+        FilterCarriedFlareVisual(flare.particleRef, client);
+    }
     return true;
+}
+
+void FilterCarriedFlareVisual(int ref, int client)
+{
+    int entity = EntRefToEntIndex(ref);
+    SetEntPropEnt(entity, Prop_Data, "m_hOwnerEntity", client);
+    SDKHook(entity, SDKHook_SetTransmit, TransmitCarriedFlareVisual);
 }
 
 public Action TransmitCarriedFlareVisual(int entity, int client)
@@ -1000,8 +1036,8 @@ public Action TransmitCarriedFlareVisual(int entity, int client)
 
 bool GetThrowOrigin(int client, float origin[3], float velocity[3], float angles[3])
 {
-    static const float mins[3] = {-6.0, -6.0, -3.0};
-    static const float maxs[3] = {6.0, 6.0, 3.0};
+    static const float mins[3] = {-6.0, -6.0, -6.0};
+    static const float maxs[3] = {6.0, 6.0, 6.0};
     float eye[3], forwardEnd[3];
     GetClientEyePosition(client, eye);
     GetClientEyeAngles(client, angles);
@@ -1026,9 +1062,8 @@ bool GetThrowOrigin(int client, float origin[3], float velocity[3], float angles
         }
     }
     ScaleVector(velocity, FLARE_SPEED);
-    angles[0] = 0.0;
-    angles[1] -= 90.0; // Aim the model's +Y axis forwards.
-    angles[2] = 15.0;
+    angles[0] += 90.0; // Aim the physics carrier's local +Z axis forwards.
+    angles[2] = 0.0;
     return true;
 }
 
@@ -1038,15 +1073,47 @@ public bool TraceFlareSpawn(int entity, int contentsMask, any data)
         && GetEntProp(entity, Prop_Data, "m_nSolidType") == SOLID_BSP);
 }
 
-bool StartThrownFlare(int root, const float velocity[3])
+int CreateFlarePhysicsCarrier(const float origin[3], const float angles[3])
 {
-    if (GetEntityMoveType(root) != MOVETYPE_VPHYSICS)
+    if (!g_FlarePhysicsModelReady)
     {
-        LogError("Thrown flare spawned without a VPhysics body (%s).", THROWN_FLARE_MODEL);
-        return false;
+        LogError("Could not precache the flare physics carrier (%s).", FLARE_PHYSICS_MODEL);
+        return 0;
     }
+    int carrier = CreateEntityByName("prop_physics");
+    if (carrier == -1)
+    {
+        LogError("Could not allocate the flare physics carrier.");
+        return 0;
+    }
+    DispatchKeyValue(carrier, "model", FLARE_PHYSICS_MODEL);
+    DispatchKeyValueVector(carrier, "angles", angles);
+    DispatchKeyValue(carrier, "spawnflags", "8710"); // Server-side debris; no physics damage taken or pickup.
+    DispatchKeyValue(carrier, "nodamageforces", "1");
+    DispatchKeyValue(carrier, "massScale", "0.25");
+    DispatchKeyValue(carrier, "rendermode", "4"); // Transparent alpha keeps the parent networked.
+    DispatchKeyValue(carrier, "renderamt", "0");
+    DispatchKeyValue(carrier, "disableshadows", "1");
+    int ref = SpawnFlarePart(carrier, origin);
+    if (ref == 0)
+    {
+        LogError("Could not spawn the flare physics carrier (%s).", FLARE_PHYSICS_MODEL);
+        return 0;
+    }
+    MoveType moveType = GetEntityMoveType(carrier);
+    if (moveType != MOVETYPE_VPHYSICS)
+    {
+        LogError("Flare physics carrier %s spawned with move type %d (expected VPhysics).", FLARE_PHYSICS_MODEL, moveType);
+        RemoveFlarePart(ref);
+        return 0;
+    }
+    SetEntProp(carrier, Prop_Data, "m_takedamage", 0, 1);
+    SDKHookEx(carrier, SDKHook_ShouldCollide, IgnoreFlareInTraces);
+    return ref;
+}
 
-    SDKHookEx(root, SDKHook_ShouldCollide, IgnoreFlareInTraces);
+void StartThrownFlare(int root, const float velocity[3])
+{
     // TeleportEntity with only velocity sets the rigid body's linear velocity at launch.
     TeleportEntity(root, NULL_VECTOR, NULL_VECTOR, velocity);
     SetVariantString("self.ApplyLocalAngularVelocityImpulse(Vector(300, 45, 70))");
@@ -1054,7 +1121,6 @@ bool StartThrownFlare(int root, const float velocity[3])
     {
         LogError("Thrown flare launch spin input is unavailable.");
     }
-    return true;
 }
 
 public bool IgnoreFlareInTraces(int entity, int collisionGroup, int contentsMask, bool originalResult)

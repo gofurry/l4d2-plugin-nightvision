@@ -17,9 +17,9 @@ The game uses its slot bindings for the number keys. If 6, 7 or 9 are unbound, u
 
 You start with two flares. Carrying or throwing uses one after successful creation, and you regain one every 600 seconds by default, up to two. Carrying and throwing are independent, and you can carry one at a time. Flare stock, refill progress and color persist through map changes for your current connection.
 
-Flares last two minutes by default. The carried flare uses the stock flare model, positioned to expose the long rod at the rear hip. It clears on death or Idle. The thrown flare uses the stock dropped flashlight as its physics body, with the glow at its lens. It keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
+Flares last two minutes by default, with stock smoke and sparks, a colored glow at the tip, and shared light. The carried flare uses the stock flare model at the rear hip and clears on death or Idle. The thrown flare uses the stock dropped flashlight model on a hidden physics prop. It keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
 
-To see your own carried flare, pick option 5, switch to `thirdpersonshoulder` in the client console, then type `!nvpreview` in chat. Type `!nvpreview` again to hide it and use `firstperson` to return to the original view. The preview ends when the carried flare is removed.
+Other players can see your carried flare. To preview it yourself, pick option 5, switch to `thirdpersonshoulder` in the client console, then enter `sm_nvpreview` in the console or `!nvpreview` in chat. Repeat the preview command to hide it and use `firstperson` to restore the camera. The preview ends when the carried flare is removed.
 
 ## Install
 
@@ -65,7 +65,7 @@ The `.smx` files go to `dist/sourcemod-1.11/` and `dist/sourcemod-1.12/`. Warnin
 
 ## Compatibility
 
-The carried flare uses the stock `pills` attachment. Its position is fitted to the stock Survivors, so custom models with that attachment may place it differently. The thrown flare uses native VPhysics for flight, rotation and collisions. Stock thrown-flare smoke retains its original color. Carry placement, flight and collision behavior require in-game checks, along with shared visibility, personal light isolation and server plugin compatibility.
+The carried flare uses the stock `pills` attachment. Its position is fitted to the stock Survivors, so custom models with that attachment may place it differently. The thrown flare uses native VPhysics for flight, rotation and collisions. The stock smoke retains its original color. Carry placement, flight and collision behavior require in-game checks, along with shared visibility, personal light isolation and server plugin compatibility.
 
 ## License
 
