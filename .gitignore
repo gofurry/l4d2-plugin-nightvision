@@ -1,0 +1,6 @@
+/dist/
+/compilers/
+*.smx
+*.local.ps1
+sourcemod-*-windows/
+sourcemod-*-windows.zip
