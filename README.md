@@ -4,6 +4,8 @@
 
 Personal white-light night vision for living human Survivors in Left 4 Dead 2. Double-tap **Shift** (the walk key), type `!nv` in chat, or enter `sm_nv` in the client console to toggle it. Normal walking still works. Both inputs share a 0.45-second cooldown.
 
+Type `!nvmenu` or enter `sm_nvmenu` in the client console to open the menu. You can toggle night vision, adjust your light range across eight levels (`125`–`1000`), or return to the server default. Your selection applies immediately and resets at round end, on disconnect, or when the feature is disabled.
+
 Night vision stays on while incapacitated. Death, Idle, leaving the Survivor team, round end, map change, disconnect, plugin unload, or disabling the feature clears the light. Turn it on manually when you want it again.
 
 ## Install
@@ -21,7 +23,7 @@ SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. Live CVar c
 | CVar | Default | Controls |
 | --- | ---: | --- |
 | `sm_nv_enabled` | `1` | Global switch. Setting it to `0` removes active lights. |
-| `sm_nv_distance` | `500.0` | Light distance, `125.0`–`1000.0`. Updates active lights in place. |
+| `sm_nv_distance` | `500.0` | Default light range, `125.0`–`1000.0`. Updates active lights using the server default in place. |
 | `sm_nv_doubletap` | `0.30` | Double-tap window in seconds, minimum `0.01`. |
 
 ## Build on Windows
@@ -39,7 +41,7 @@ The `.smx` files go to `dist/sourcemod-1.11/` and `dist/sourcemod-1.12/`. Warnin
 
 ## In-game checks
 
-Both builds compile without warnings and have passed local Windows listen-server checks for loading, toggling, distance updates, and unloading. Two-client light isolation, the visual effect at distance `500.0`, and compatibility with the target server's plugin set still need in-game verification.
+The original quick-toggle build passed local Windows listen-server checks for loading, toggling, distance updates, and unloading. The menu update has been compiled. Two-client light isolation, the visual effect at distance `500.0`, and compatibility with the target server's plugin set still need in-game verification.
 
 1. Load the matching `.smx` and check `sm plugins list` and the SourceMod error log on both target versions.
 2. Double-tap Shift to toggle both ways. Try a single tap, a long hold, a quick triple tap, and two slow taps. Check normal walking throughout.

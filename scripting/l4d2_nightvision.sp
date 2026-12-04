@@ -14,6 +14,9 @@
 #define SURVIVOR_TEAM 2
 #define INPUT_COOLDOWN 0.45
 #define NO_SHIFT_PRESS -1.0
+#define DISTANCE_STEP 125.0
+#define MAX_DISTANCE_LEVEL 8
+#define MAX_DISTANCE (DISTANCE_STEP * MAX_DISTANCE_LEVEL)
 
 public Plugin myinfo =
 {
@@ -29,6 +32,7 @@ ConVar g_Distance;
 ConVar g_DoubleTap;
 
 int g_LightRef[MAXPLAYERS + 1];
+int g_PersonalLevel[MAXPLAYERS + 1]; // Zero uses the server default.
 bool g_ShiftDown[MAXPLAYERS + 1];
 float g_LastShiftPress[MAXPLAYERS + 1];
 float g_NextToggle[MAXPLAYERS + 1];
@@ -62,8 +66,8 @@ public void OnPluginStart()
 
     g_Enabled = CreateConVar("sm_nv_enabled", "1", "Enable personal night vision.",
         0, true, 0.0, true, 1.0);
-    g_Distance = CreateConVar("sm_nv_distance", "500.0", "Night vision light distance.",
-        0, true, 125.0, true, 1000.0);
+    g_Distance = CreateConVar("sm_nv_distance", "500.0", "Default night vision light distance.",
+        0, true, DISTANCE_STEP, true, MAX_DISTANCE);
     g_DoubleTap = CreateConVar("sm_nv_doubletap", "0.30", "Double-tap window in seconds.",
         0, true, 0.01);
     g_Enabled.AddChangeHook(OnEnabledChanged);
@@ -71,6 +75,7 @@ public void OnPluginStart()
     AutoExecConfig(true, "l4d2_nightvision");
 
     RegConsoleCmd("sm_nv", Command_NightVision, "Toggle personal night vision.");
+    RegConsoleCmd("sm_nvmenu", Command_NightVisionMenu, "Open the personal night vision menu.");
 
     HookEvent("player_death", Event_PlayerDeath);
     HookEvent("player_team", Event_PlayerTeam);
@@ -103,6 +108,7 @@ public void OnPluginEnd()
 public void OnClientDisconnect(int client)
 {
     ClearClientLight(client);
+    g_PersonalLevel[client] = 0;
     g_ShiftDown[client] = false;
     g_NextToggle[client] = 0.0;
 }
@@ -111,6 +117,68 @@ public Action Command_NightVision(int client, int args)
 {
     ToggleNightVision(client);
     return Plugin_Handled;
+}
+
+public Action Command_NightVisionMenu(int client, int args)
+{
+    if (CanToggle(client))
+    {
+        ShowNightVisionMenu(client);
+    }
+    return Plugin_Handled;
+}
+
+void ShowNightVisionMenu(int client)
+{
+    float distance = GetLightDistance(client);
+    bool active = EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE;
+    Menu menu = new Menu(HandleNightVisionMenu);
+    menu.SetTitle("Night Vision\nRange: %.1f%s", distance, g_PersonalLevel[client] == 0 ? " (server default)" : "");
+    menu.AddItem("toggle", active ? "Turn off" : "Turn on");
+    menu.AddItem("increase", "Increase range", distance < MAX_DISTANCE ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    menu.AddItem("decrease", "Decrease range", distance > DISTANCE_STEP ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    menu.AddItem("default", "Use server default", g_PersonalLevel[client] == 0 ? ITEMDRAW_DISABLED : ITEMDRAW_DEFAULT);
+    menu.Display(client, 20);
+}
+
+public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int item)
+{
+    if (action == MenuAction_End)
+    {
+        delete menu;
+        return 0;
+    }
+    if (action != MenuAction_Select || !CanToggle(client))
+    {
+        return 0;
+    }
+
+    char choice[12];
+    menu.GetItem(item, choice, sizeof(choice));
+    if (StrEqual(choice, "toggle"))
+    {
+        ToggleNightVision(client);
+    }
+    else
+    {
+        float distance = GetLightDistance(client);
+        if (StrEqual(choice, "default"))
+        {
+            g_PersonalLevel[client] = 0;
+        }
+        else if (StrEqual(choice, "increase") && distance < MAX_DISTANCE)
+        {
+            g_PersonalLevel[client] = RoundToFloor(distance / DISTANCE_STEP) + 1;
+        }
+        else if (StrEqual(choice, "decrease") && distance > DISTANCE_STEP)
+        {
+            g_PersonalLevel[client] = RoundToCeil(distance / DISTANCE_STEP) - 1;
+        }
+        ApplyLightDistance(client);
+    }
+
+    ShowNightVisionMenu(client);
+    return 0;
 }
 
 public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3], float angles[3],
@@ -220,12 +288,25 @@ public void OnDistanceChanged(ConVar convar, const char[] oldValue, const char[]
 {
     for (int client = 1; client <= MaxClients; client++)
     {
-        int entity = EntRefToEntIndex(g_LightRef[client]);
-        if (entity != INVALID_ENT_REFERENCE)
+        if (g_PersonalLevel[client] == 0)
         {
-            SetVariantFloat(convar.FloatValue);
-            AcceptEntityInput(entity, "distance");
+            ApplyLightDistance(client);
         }
+    }
+}
+
+float GetLightDistance(int client)
+{
+    return g_PersonalLevel[client] == 0 ? g_Distance.FloatValue : g_PersonalLevel[client] * DISTANCE_STEP;
+}
+
+void ApplyLightDistance(int client)
+{
+    int entity = EntRefToEntIndex(g_LightRef[client]);
+    if (entity != INVALID_ENT_REFERENCE)
+    {
+        SetVariantFloat(GetLightDistance(client));
+        AcceptEntityInput(entity, "distance");
     }
 }
 
@@ -239,7 +320,7 @@ bool CreateLight(int client)
     }
 
     char distance[16];
-    g_Distance.GetString(distance, sizeof(distance));
+    FloatToString(GetLightDistance(client), distance, sizeof(distance));
     DispatchKeyValue(entity, "_light", "255 255 255 255");
     DispatchKeyValue(entity, "brightness", "1");
     DispatchKeyValue(entity, "style", "0");
@@ -298,5 +379,6 @@ void ClearAllLights()
     for (int client = 1; client <= MaxClients; client++)
     {
         ClearClientLight(client);
+        g_PersonalLevel[client] = 0;
     }
 }
