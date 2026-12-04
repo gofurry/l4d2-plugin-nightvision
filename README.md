@@ -2,11 +2,22 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-Personal white-light night vision for living human Survivors in Left 4 Dead 2. Double-tap **Shift** (the walk key), type `!nv` in chat, or enter `sm_nv` in the client console to toggle it. Normal walking still works. Both inputs share a 0.45-second cooldown.
+Personal white-light night vision and shared flares for living human Survivors in Left 4 Dead 2. Double-tap **Shift** (the walk key), type `!nv` in chat, or enter `sm_nv` in the client console to open or close the same Simplified Chinese menu. Normal walking still works. Both inputs share a 0.45-second cooldown.
 
-Type `!nvmenu` or enter `sm_nvmenu` in the client console to open the menu. You can toggle night vision, adjust your light range across eight levels (`125`–`1000`), or return to the server default. Your selection applies immediately and resets at round end, on disconnect, or when the feature is disabled.
+| Key | Menu action |
+| --- | --- |
+| 1 | Toggle personal night vision |
+| 2–4 | Increase, decrease or reset personal range across eight levels from 125 to 1000 |
+| 5 | Carry one lit flare on your back |
+| 6 | Throw a flare toward your crosshair |
+| 7 | Cycle warm orange, red-orange and white-orange for your next flare |
+| 9 | Close the menu |
 
-Night vision stays on while incapacitated. Death, Idle, leaving the Survivor team, round end, map change, disconnect, plugin unload, or disabling the feature clears the light. Turn it on manually when you want it again.
+The game uses its slot bindings for the number keys. If 6, 7 or 9 are unbound, use `menuselect 6`, `menuselect 7` or `menuselect 9` in the client console while the menu is open. For physical keys, bind the matching slots, for example `bind 9 slot9`. Shift and `!nv` also close the menu.
+
+You start with two flares. Carrying or throwing uses one after successful creation, and you regain one every 600 seconds by default, up to two. Carrying and throwing are independent, and you can carry one at a time. Flare stock, refill progress and color persist through map changes for your current connection.
+
+Flares use stock game assets and last 120 seconds by default. A carried flare clears on death or Idle. A thrown flare bounces, lights the area after landing and keeps burning if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
 
 ## Install
 
@@ -18,13 +29,18 @@ If you also run L4D2 Players, set `sm_l4dp_nightvision_enabled 0` in its configu
 
 ## Configuration
 
-SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. Live CVar changes take effect immediately.
+SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. If you already have this file, add the five flare settings below or back up the file and let SourceMod regenerate it.
 
 | CVar | Default | Controls |
 | --- | ---: | --- |
-| `sm_nv_enabled` | `1` | Global switch. Setting it to `0` removes active lights. |
+| `sm_nv_enabled` | `1` | Global switch. Setting it to `0` closes the menu and removes personal lights and flares. |
 | `sm_nv_distance` | `500.0` | Default light range, `125.0`–`1000.0`. Updates active lights using the server default in place. |
 | `sm_nv_doubletap` | `0.30` | Double-tap window in seconds, minimum `0.01`. |
+| `sm_nv_flare_enabled` | `1` | Flare switch. Setting it to `0` removes active flares immediately. |
+| `sm_nv_flare_recharge` | `600.0` | Seconds per new refill cycle. A refill already scheduled keeps its deadline. |
+| `sm_nv_flare_duration` | `120.0` | Lifetime in seconds for new flares. |
+| `sm_nv_flare_carry_distance` | `500.0` | Light radius of new carried flares. |
+| `sm_nv_flare_throw_distance` | `1000.0` | Light radius of new thrown flares. |
 
 ## Build on Windows
 
@@ -39,16 +55,9 @@ In PowerShell, run from the repository root and point both arguments at each bui
 
 The `.smx` files go to `dist/sourcemod-1.11/` and `dist/sourcemod-1.12/`. Warnings fail the build.
 
-## In-game checks
+## Compatibility
 
-The original quick-toggle build passed local Windows listen-server checks for loading, toggling, distance updates, and unloading. The menu update has been compiled. Two-client light isolation, the visual effect at distance `500.0`, and compatibility with the target server's plugin set still need in-game verification.
-
-1. Load the matching `.smx` and check `sm plugins list` and the SourceMod error log on both target versions.
-2. Double-tap Shift to toggle both ways. Try a single tap, a long hold, a quick triple tap, and two slow taps. Check normal walking throughout.
-3. Toggle with `!nv` and `sm_nv`. Mix both inputs within 0.45 seconds and check for one toggle and one private chat message.
-4. Join with two human Survivors in the same dark area. Compare each player's view with only one light on, then with both on. Check the default distance of `500.0` and adjust it with a light active.
-5. Check incapacitation, death and revival, Idle, free spectator, and taking over a Survivor. Check round end, map change, disconnect/reconnect, disable/re-enable, unload, and hot load. Enabling the light again should require manual input after cleanup.
-6. Repeat the toggle and walking checks with the target server's existing plugins, including any flashlight plugin.
+The carried flare uses the stock `medkit` attachment. A custom Survivor model without that attachment cannot carry a flare. Stock thrown-flare smoke retains its original color. Throw physics collides with the map's static geometry. Two-human shared visibility, personal light isolation and compatibility with the target server's plugin set require separate in-game checks.
 
 ## License
 

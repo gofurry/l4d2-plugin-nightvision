@@ -1,4 +1,5 @@
 /dist/
+/.local/
 /compilers/
 *.smx
 *.local.ps1

@@ -17,12 +17,21 @@
 #define DISTANCE_STEP 125.0
 #define MAX_DISTANCE_LEVEL 8
 #define MAX_DISTANCE (DISTANCE_STEP * MAX_DISTANCE_LEVEL)
+#define FLARE_STOCK_MAX 2
+#define FLARE_MODEL "models/props_lighting/light_flares.mdl"
+#define FLARE_SPRITE "sprites/glow01.vmt"
+#define FLARE_PARTICLE "flare_burning"
+#define FLARE_SOUND "ambient/fire/fire_small_loop2.wav"
+#define FLARE_ATTACHMENT "medkit"
+#define FLARE_SPEED 440.0
+#define FLARE_GRAVITY 600.0
+#define MAX_PHYSICS_STEPS 4
 
 public Plugin myinfo =
 {
     name = "L4D2 Night Vision",
     author = "Faolan Grey",
-    description = "Personal night vision for L4D2 Survivors",
+    description = "Personal night vision and shared flare lighting for L4D2 Survivors",
     version = "1.0.0",
     url = "https://github.com/gofurry/l4d2-plugin-nightvision"
 };
@@ -30,15 +39,54 @@ public Plugin myinfo =
 ConVar g_Enabled;
 ConVar g_Distance;
 ConVar g_DoubleTap;
+ConVar g_FlareEnabled;
+ConVar g_FlareRecharge;
+ConVar g_FlareDuration;
+ConVar g_CarryDistance;
+ConVar g_ThrowDistance;
 
 int g_LightRef[MAXPLAYERS + 1];
 int g_PersonalLevel[MAXPLAYERS + 1]; // Zero uses the server default.
+bool g_MenuOpen[MAXPLAYERS + 1];
 bool g_ShiftDown[MAXPLAYERS + 1];
 float g_LastShiftPress[MAXPLAYERS + 1];
-float g_NextToggle[MAXPLAYERS + 1];
+float g_NextMenuToggle[MAXPLAYERS + 1];
 bool g_LateLoad;
 bool g_MapActive;
 bool g_RoundActive;
+
+int g_CarriedRef[MAXPLAYERS + 1];
+static const char g_PaletteNames[][] = {"暖橙", "红橙", "白橙"};
+static const char g_PaletteRGB[][] = {"255 165 75", "255 65 30", "255 225 180"};
+
+enum struct FlareSupply
+{
+    int count;
+    float nextRefill;
+    int color;
+}
+
+StringMap g_FlareSupply; // Engine user IDs survive changelevel and identify a connection.
+
+enum struct Flare
+{
+    int rootRef; // First field is the ArrayList lookup key.
+    int lightRef;
+    int spriteRef;
+    int particleRef;
+    int carrier; // Only carried flares are associated with a client slot.
+    Handle expiry;
+    bool moving;
+    float velocity[3];
+}
+
+ArrayList g_Flares;
+bool g_FlareModelsReady;
+bool g_FlareParticleReady;
+int g_MovingFlares;
+int g_LastPhysicsTick;
+static const float g_FlareMins[3] = {-2.0, -2.0, -2.0};
+static const float g_FlareMaxs[3] = {2.0, 2.0, 2.0};
 
 public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errorLength)
 {
@@ -54,6 +102,8 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errorLe
 
 public void OnPluginStart()
 {
+    g_Flares = new ArrayList(sizeof(Flare));
+    g_FlareSupply = new StringMap();
     for (int client = 1; client <= MaxClients; client++)
     {
         g_LightRef[client] = INVALID_ENT_REFERENCE;
@@ -64,22 +114,34 @@ public void OnPluginStart()
         }
     }
 
-    g_Enabled = CreateConVar("sm_nv_enabled", "1", "Enable personal night vision.",
+    g_Enabled = CreateConVar("sm_nv_enabled", "1", "Enable the night vision menu, personal lights and flares.",
         0, true, 0.0, true, 1.0);
     g_Distance = CreateConVar("sm_nv_distance", "500.0", "Default night vision light distance.",
         0, true, DISTANCE_STEP, true, MAX_DISTANCE);
     g_DoubleTap = CreateConVar("sm_nv_doubletap", "0.30", "Double-tap window in seconds.",
         0, true, 0.01);
+    g_FlareEnabled = CreateConVar("sm_nv_flare_enabled", "1", "Enable carried and thrown flares.",
+        0, true, 0.0, true, 1.0);
+    g_FlareRecharge = CreateConVar("sm_nv_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
+        0, true, 1.0);
+    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
+        0, true, 1.0);
+    g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "500.0", "Light radius of new carried flares.",
+        0, true, 1.0);
+    g_ThrowDistance = CreateConVar("sm_nv_flare_throw_distance", "1000.0", "Light radius of new thrown flares.",
+        0, true, 1.0);
     g_Enabled.AddChangeHook(OnEnabledChanged);
     g_Distance.AddChangeHook(OnDistanceChanged);
+    g_FlareEnabled.AddChangeHook(OnFlareEnabledChanged);
+    g_FlareRecharge.AddChangeHook(OnFlareRechargeChanged);
     AutoExecConfig(true, "l4d2_nightvision");
 
-    RegConsoleCmd("sm_nv", Command_NightVision, "Toggle personal night vision.");
-    RegConsoleCmd("sm_nvmenu", Command_NightVisionMenu, "Open the personal night vision menu.");
+    RegConsoleCmd("sm_nv", Command_NightVision, "Open or close the night vision menu.");
 
     HookEvent("player_death", Event_PlayerDeath);
     HookEvent("player_team", Event_PlayerTeam);
     HookEvent("player_bot_replace", Event_PlayerBotReplace);
+    HookEvent("player_disconnect", Event_PlayerDisconnect, EventHookMode_Pre);
     HookEvent("round_start", Event_RoundStart, EventHookMode_PostNoCopy);
     HookEvent("round_end", Event_RoundEnd, EventHookMode_PostNoCopy);
     HookEvent("map_transition", Event_RoundEnd, EventHookMode_PostNoCopy);
@@ -87,6 +149,7 @@ public void OnPluginStart()
 
 public void OnMapStart()
 {
+    PrecacheFlareAssets();
     g_MapActive = true;
     // The first round can start before SourceMod calls OnMapStart.
     g_RoundActive = !g_LateLoad || GameRules_GetProp("m_bIsTransitioningToNextMap") == 0;
@@ -97,84 +160,165 @@ public void OnMapEnd()
 {
     g_MapActive = false;
     g_RoundActive = false;
-    ClearAllLights();
+    ClearRoundEffects();
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        g_NextMenuToggle[client] = 0.0;
+    }
 }
 
 public void OnPluginEnd()
 {
-    ClearAllLights();
+    ClearRoundEffects();
+    delete g_Flares;
+    delete g_FlareSupply;
 }
 
 public void OnClientDisconnect(int client)
 {
-    ClearClientLight(client);
+    ClearPlayerEffects(client);
     g_PersonalLevel[client] = 0;
     g_ShiftDown[client] = false;
-    g_NextToggle[client] = 0.0;
+    g_NextMenuToggle[client] = 0.0;
 }
+
+// Menu and input
 
 public Action Command_NightVision(int client, int args)
 {
-    ToggleNightVision(client);
+    ToggleNightVisionMenu(client);
     return Plugin_Handled;
 }
 
-public Action Command_NightVisionMenu(int client, int args)
+void ToggleNightVisionMenu(int client)
 {
-    if (CanToggle(client))
+    float now = GetGameTime();
+    if (!CanToggle(client) || now < g_NextMenuToggle[client])
+    {
+        return;
+    }
+
+    if (g_MenuOpen[client])
+    {
+        CloseNightVisionMenu(client);
+    }
+    else if (GetClientMenu(client) == MenuSource_None)
     {
         ShowNightVisionMenu(client);
+        if (!g_MenuOpen[client])
+        {
+            return;
+        }
     }
-    return Plugin_Handled;
+    else
+    {
+        return;
+    }
+
+    g_LastShiftPress[client] = NO_SHIFT_PRESS;
+    g_NextMenuToggle[client] = now + INPUT_COOLDOWN;
+}
+
+void CloseNightVisionMenu(int client)
+{
+    if (!g_MenuOpen[client])
+    {
+        return;
+    }
+    g_MenuOpen[client] = false;
+    if (IsClientInGame(client) && GetClientMenu(client) == MenuSource_RawPanel)
+    {
+        CancelClientMenu(client);
+        HideNightVisionPanel(client);
+    }
+}
+
+void HideNightVisionPanel(int client)
+{
+    // SourceMod cancels the server-side panel without clearing the client's HUD.
+    Handle message = StartMessageOne("ShowMenu", client, USERMSG_RELIABLE | USERMSG_BLOCKHOOKS);
+    if (message != null)
+    {
+        BfWrite buffer = UserMessageToBfWrite(message);
+        buffer.WriteShort(0);
+        buffer.WriteChar(0);
+        buffer.WriteByte(0);
+        buffer.WriteString("");
+        EndMessage();
+    }
 }
 
 void ShowNightVisionMenu(int client)
 {
+    float now = GetTickedTime();
+    FlareSupply supply;
+    char supplyKey[12];
+    ReadFlareSupply(client, supplyKey, supply, now);
     float distance = GetLightDistance(client);
     bool active = EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE;
-    Menu menu = new Menu(HandleNightVisionMenu);
-    menu.SetTitle("Night Vision\nRange: %.1f%s", distance, g_PersonalLevel[client] == 0 ? " (server default)" : "");
-    menu.AddItem("toggle", active ? "Turn off" : "Turn on");
-    menu.AddItem("increase", "Increase range", distance < MAX_DISTANCE ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    menu.AddItem("decrease", "Decrease range", distance > DISTANCE_STEP ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    menu.AddItem("default", "Use server default", g_PersonalLevel[client] == 0 ? ITEMDRAW_DISABLED : ITEMDRAW_DEFAULT);
-    menu.Display(client, 20);
-}
-
-public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int item)
-{
-    if (action == MenuAction_End)
+    bool canThrow = g_FlareEnabled.BoolValue && supply.count > 0;
+    bool carrying = EntRefToEntIndex(g_CarriedRef[client]) > MaxClients;
+    Panel panel = new Panel();
+    panel.SetTitle("夜视仪");
+    char line[80];
+    Format(line, sizeof(line), "照明范围：%.1f", distance);
+    panel.DrawText(line);
+    Format(line, sizeof(line), "照明弹储备：%d/%d", supply.count, FLARE_STOCK_MAX);
+    panel.DrawText(line);
+    if (!g_FlareEnabled.BoolValue)
     {
-        delete menu;
-        return 0;
+        panel.DrawText("照明弹功能已关闭");
     }
-    if (action != MenuAction_Select || !CanToggle(client))
+    else if (supply.count == FLARE_STOCK_MAX)
     {
-        return 0;
-    }
-
-    char choice[12];
-    menu.GetItem(item, choice, sizeof(choice));
-    if (StrEqual(choice, "toggle"))
-    {
-        ToggleNightVision(client);
+        panel.DrawText("储备已满");
     }
     else
     {
-        float distance = GetLightDistance(client);
-        if (StrEqual(choice, "default"))
-        {
-            g_PersonalLevel[client] = 0;
-        }
-        else if (StrEqual(choice, "increase") && distance < MAX_DISTANCE)
-        {
-            g_PersonalLevel[client] = RoundToFloor(distance / DISTANCE_STEP) + 1;
-        }
-        else if (StrEqual(choice, "decrease") && distance > DISTANCE_STEP)
-        {
-            g_PersonalLevel[client] = RoundToCeil(distance / DISTANCE_STEP) - 1;
-        }
-        ApplyLightDistance(client);
+        int seconds = RoundToCeil(supply.nextRefill - now);
+        Format(line, sizeof(line), "下次补给：%d:%02d", seconds / 60, seconds % 60);
+        panel.DrawText(line);
+    }
+
+    panel.DrawText(" ");
+    panel.DrawItem(active ? "关闭夜视仪" : "开启夜视仪");
+    panel.DrawItem("增大照明范围", distance < MAX_DISTANCE ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    panel.DrawItem("减小照明范围", distance > DISTANCE_STEP ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    panel.DrawItem("恢复默认范围", g_PersonalLevel[client] != 0 ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    panel.DrawItem(carrying ? "携带照明弹（携带中）" : "携带照明弹",
+        canThrow && !carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    panel.DrawItem("发射照明弹", canThrow ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    Format(line, sizeof(line), "照明弹颜色：%s", g_PaletteNames[supply.color]);
+    panel.DrawItem(line);
+    panel.DrawText(" ");
+    panel.CurrentKey = 9;
+    panel.DrawItem("关闭菜单");
+    g_MenuOpen[client] = panel.Send(client, HandleNightVisionMenu, 20);
+    delete panel;
+}
+
+public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int key)
+{
+    if (action == MenuAction_Select || action == MenuAction_Cancel)
+    {
+        g_MenuOpen[client] = false;
+    }
+    if (action != MenuAction_Select)
+    {
+        return 0;
+    }
+    if (key == 9 || !CanToggle(client))
+    {
+        HideNightVisionPanel(client);
+        return 0;
+    }
+
+    switch (key)
+    {
+        case 1: ToggleNightVision(client);
+        case 2, 3, 4: ChangePersonalRange(client, key);
+        case 5, 6: UseFlare(client, key == 5);
+        case 7: CycleFlareColor(client);
     }
 
     ShowNightVisionMenu(client);
@@ -193,7 +337,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     }
 
     float now = GetGameTime();
-    if (now < g_NextToggle[client])
+    if (now < g_NextMenuToggle[client])
     {
         return Plugin_Continue;
     }
@@ -201,7 +345,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (g_LastShiftPress[client] != NO_SHIFT_PRESS && now - g_LastShiftPress[client] <= g_DoubleTap.FloatValue)
     {
         g_LastShiftPress[client] = NO_SHIFT_PRESS;
-        ToggleNightVision(client);
+        ToggleNightVisionMenu(client);
     }
     else
     {
@@ -224,45 +368,59 @@ bool CanToggle(int client)
 
 void ToggleNightVision(int client)
 {
-    if (!CanToggle(client) || GetGameTime() < g_NextToggle[client])
-    {
-        return;
-    }
-
     if (EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE)
     {
         ClearClientLight(client);
-        PrintToChat(client, "[Night Vision] Disabled.");
+        PrintToChat(client, "[夜视仪] 已关闭。");
     }
     else if (CreateLight(client))
     {
-        PrintToChat(client, "[Night Vision] Enabled.");
+        PrintToChat(client, "[夜视仪] 已开启。");
     }
-    else
-    {
-        return;
-    }
+}
 
-    g_LastShiftPress[client] = NO_SHIFT_PRESS;
-    g_NextToggle[client] = GetGameTime() + INPUT_COOLDOWN;
+void ChangePersonalRange(int client, int key)
+{
+    float distance = GetLightDistance(client);
+    if (key == 4)
+    {
+        g_PersonalLevel[client] = 0;
+    }
+    else if (key == 2 && distance < MAX_DISTANCE)
+    {
+        g_PersonalLevel[client] = RoundToFloor(distance / DISTANCE_STEP) + 1;
+    }
+    else if (key == 3 && distance > DISTANCE_STEP)
+    {
+        g_PersonalLevel[client] = RoundToCeil(distance / DISTANCE_STEP) - 1;
+    }
+    ApplyLightDistance(client);
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
 {
-    RemovePlayerLight(event.GetInt("userid"));
+    ClearPlayerEffectsByUserId(event.GetInt("userid"));
 }
 
 public void Event_PlayerTeam(Event event, const char[] name, bool dontBroadcast)
 {
     if (event.GetInt("team") != SURVIVOR_TEAM)
     {
-        RemovePlayerLight(event.GetInt("userid"));
+        ClearPlayerEffectsByUserId(event.GetInt("userid"));
     }
 }
 
 public void Event_PlayerBotReplace(Event event, const char[] name, bool dontBroadcast)
 {
-    RemovePlayerLight(event.GetInt("player"));
+    ClearPlayerEffectsByUserId(event.GetInt("player"));
+}
+
+public void Event_PlayerDisconnect(Event event, const char[] name, bool dontBroadcast)
+{
+    // SourceMod also forwards OnClientDisconnect to clients retained across changelevel.
+    char key[12];
+    IntToString(event.GetInt("userid"), key, sizeof(key));
+    g_FlareSupply.Remove(key);
 }
 
 public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
@@ -273,14 +431,14 @@ public void Event_RoundStart(Event event, const char[] name, bool dontBroadcast)
 public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
 {
     g_RoundActive = false;
-    ClearAllLights();
+    ClearRoundEffects();
 }
 
 public void OnEnabledChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
     if (!convar.BoolValue)
     {
-        ClearAllLights();
+        ClearRoundEffects();
     }
 }
 
@@ -354,12 +512,12 @@ public Action OnLightTransmit(int entity, int client)
     return g_LightRef[client] == EntIndexToEntRef(entity) ? Plugin_Continue : Plugin_Handled;
 }
 
-void RemovePlayerLight(int userid)
+void ClearPlayerEffectsByUserId(int userid)
 {
     int client = GetClientOfUserId(userid);
     if (client != 0)
     {
-        ClearClientLight(client);
+        ClearPlayerEffects(client);
     }
 }
 
@@ -374,11 +532,478 @@ void ClearClientLight(int client)
     }
 }
 
-void ClearAllLights()
+void ClearPlayerEffects(int client)
+{
+    CloseNightVisionMenu(client);
+    ClearClientLight(client);
+    ClearFlare(g_CarriedRef[client]);
+}
+
+void ClearRoundEffects()
 {
     for (int client = 1; client <= MaxClients; client++)
     {
+        CloseNightVisionMenu(client);
         ClearClientLight(client);
         g_PersonalLevel[client] = 0;
     }
+    ClearAllFlares();
+}
+
+// Flare stock and configuration
+
+void ReadFlareSupply(int client, char key[12], FlareSupply supply, float now)
+{
+    IntToString(GetClientUserId(client), key, sizeof(key));
+    if (!g_FlareSupply.GetArray(key, supply, sizeof(FlareSupply)))
+    {
+        supply.count = FLARE_STOCK_MAX;
+        return;
+    }
+    RefreshFlareStock(supply, now, g_FlareRecharge.FloatValue);
+}
+
+void RefreshFlareStock(FlareSupply supply, float now, float period)
+{
+    while (supply.nextRefill > 0.0 && supply.nextRefill <= now)
+    {
+        supply.count++;
+        supply.nextRefill = supply.count == FLARE_STOCK_MAX ? 0.0 : supply.nextRefill + period;
+    }
+}
+
+public void OnFlareRechargeChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    // Settle elapsed cycles at the old rate and keep the current deadline.
+    float now = GetTickedTime();
+    float period = StringToFloat(oldValue);
+    StringMapSnapshot keys = g_FlareSupply.Snapshot();
+    FlareSupply supply;
+    char key[12];
+    for (int index = 0; index < keys.Length; index++)
+    {
+        keys.GetKey(index, key, sizeof(key));
+        g_FlareSupply.GetArray(key, supply, sizeof(FlareSupply));
+        RefreshFlareStock(supply, now, period);
+        g_FlareSupply.SetArray(key, supply, sizeof(FlareSupply));
+    }
+    delete keys;
+}
+
+public void OnFlareEnabledChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    if (!convar.BoolValue)
+    {
+        ClearAllFlares();
+    }
+}
+
+void UseFlare(int client, bool carry)
+{
+    FlareSupply supply;
+    char key[12];
+    ReadFlareSupply(client, key, supply, GetTickedTime());
+    if (!g_FlareEnabled.BoolValue || supply.count == 0
+        || (carry && EntRefToEntIndex(g_CarriedRef[client]) > MaxClients))
+    {
+        return;
+    }
+
+    if (!CreateFlare(client, carry, supply.color))
+    {
+        PrintToChat(client, carry ? "[夜视仪] 无法在背部附着照明弹。" : "[夜视仪] 无法发射照明弹。");
+        return;
+    }
+
+    if (supply.count == FLARE_STOCK_MAX)
+    {
+        supply.nextRefill = GetTickedTime() + g_FlareRecharge.FloatValue;
+    }
+    supply.count--;
+    g_FlareSupply.SetArray(key, supply, sizeof(FlareSupply));
+}
+
+void CycleFlareColor(int client)
+{
+    FlareSupply supply;
+    char key[12];
+    ReadFlareSupply(client, key, supply, GetTickedTime());
+    supply.color = (supply.color + 1) % sizeof(g_PaletteNames);
+    g_FlareSupply.SetArray(key, supply, sizeof(FlareSupply));
+}
+
+// Shared flare entities and cleanup
+
+void PrecacheFlareAssets()
+{
+    int model = PrecacheModel(FLARE_MODEL);
+    int sprite = PrecacheModel(FLARE_SPRITE);
+    g_FlareModelsReady = model > 0 && sprite > 0;
+    PrecacheSound(FLARE_SOUND);
+
+    int table = FindStringTable("ParticleEffectNames");
+    g_FlareParticleReady = false;
+    if (table != INVALID_STRING_TABLE)
+    {
+        if (FindStringIndex(table, FLARE_PARTICLE) == INVALID_STRING_INDEX)
+        {
+            bool wasLocked = LockStringTables(false);
+            AddToStringTable(table, FLARE_PARTICLE);
+            LockStringTables(wasLocked);
+        }
+        g_FlareParticleReady = FindStringIndex(table, FLARE_PARTICLE) != INVALID_STRING_INDEX;
+    }
+}
+
+bool CreateFlare(int client, bool carry, int color)
+{
+    if (!g_FlareModelsReady || (!carry && !g_FlareParticleReady))
+    {
+        return false;
+    }
+
+    Flare flare;
+    float origin[3];
+    if (carry ? !GetCarryOrigin(client, origin) : !GetThrowOrigin(client, origin, flare.velocity))
+    {
+        return false;
+    }
+
+    int root = CreateEntityByName("prop_dynamic_override");
+    if (root == -1)
+    {
+        return false;
+    }
+    DispatchKeyValue(root, "model", FLARE_MODEL);
+    DispatchKeyValue(root, "solid", "0");
+    flare.rootRef = SpawnFlarePart(root, origin);
+    if (flare.rootRef == 0)
+    {
+        return false;
+    }
+    if (carry && !AttachCarriedFlare(root, client))
+    {
+        RemoveFlareParts(flare);
+        return false;
+    }
+
+    GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", origin);
+    origin[2] += 5.0;
+    flare.lightRef = CreateFlareLight(root, origin, color, carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue);
+    flare.spriteRef = CreateFlareSprite(root, origin, color, carry);
+    if (!carry)
+    {
+        flare.particleRef = CreateFlareParticle(root, origin);
+    }
+    if (flare.lightRef == 0 || flare.spriteRef == 0 || (!carry && flare.particleRef == 0))
+    {
+        RemoveFlareParts(flare);
+        return false;
+    }
+
+    flare.expiry = CreateTimer(g_FlareDuration.FloatValue, Timer_FlareExpired, flare.rootRef);
+    if (flare.expiry == null)
+    {
+        RemoveFlareParts(flare);
+        return false;
+    }
+    if (carry)
+    {
+        flare.carrier = client;
+        g_CarriedRef[client] = flare.rootRef;
+    }
+    else
+    {
+        flare.moving = true;
+        if (g_MovingFlares++ == 0)
+        {
+            g_LastPhysicsTick = GetGameTickCount();
+        }
+    }
+    g_Flares.PushArray(flare, sizeof(Flare));
+    return true;
+}
+
+bool ParentFlarePart(int entity, int parent)
+{
+    SetVariantString("!activator");
+    return AcceptEntityInput(entity, "SetParent", parent, entity);
+}
+
+int SpawnFlarePart(int entity, const float origin[3], int parent = 0)
+{
+    int ref = EntIndexToEntRef(entity);
+    DispatchKeyValueVector(entity, "origin", origin);
+    if (!DispatchSpawn(entity))
+    {
+        RemoveFlarePart(ref);
+        return 0;
+    }
+    ActivateEntity(entity);
+    if (parent != 0 && !ParentFlarePart(entity, parent))
+    {
+        RemoveFlarePart(ref);
+        return 0;
+    }
+    return ref;
+}
+
+int CreateFlareLight(int parent, const float origin[3], int color, float radius)
+{
+    int entity = CreateEntityByName("light_dynamic");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    char value[24];
+    Format(value, sizeof(value), "%s 255", g_PaletteRGB[color]);
+    DispatchKeyValue(entity, "_light", value);
+    DispatchKeyValue(entity, "brightness", "1");
+    DispatchKeyValue(entity, "style", "0");
+    FloatToString(radius, value, sizeof(value));
+    DispatchKeyValue(entity, "distance", value);
+    int ref = SpawnFlarePart(entity, origin, parent);
+    if (ref != 0)
+    {
+        AcceptEntityInput(entity, "TurnOn");
+    }
+    return ref;
+}
+
+int CreateFlareSprite(int parent, const float origin[3], int color, bool carry)
+{
+    int entity = CreateEntityByName("env_sprite");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    DispatchKeyValue(entity, "model", FLARE_SPRITE);
+    DispatchKeyValue(entity, "rendercolor", g_PaletteRGB[color]);
+    DispatchKeyValue(entity, "spawnflags", "1"); // Start on.
+    DispatchKeyValue(entity, "rendermode", "5"); // Additive.
+    DispatchKeyValue(entity, "renderamt", carry ? "70" : "75");
+    DispatchKeyValue(entity, "scale", carry ? "0.12" : "0.16");
+    return SpawnFlarePart(entity, origin, parent);
+}
+
+int CreateFlareParticle(int parent, const float origin[3])
+{
+    int entity = CreateEntityByName("info_particle_system");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    DispatchKeyValue(entity, "effect_name", FLARE_PARTICLE);
+    int ref = SpawnFlarePart(entity, origin, parent);
+    if (ref != 0)
+    {
+        AcceptEntityInput(entity, "Start");
+    }
+    return ref;
+}
+
+void RemoveFlarePart(int ref)
+{
+    int entity = EntRefToEntIndex(ref);
+    if (entity > MaxClients)
+    {
+        RemoveEntity(entity);
+    }
+}
+
+void RemoveFlareParts(const Flare flare)
+{
+    RemoveFlarePart(flare.particleRef);
+    RemoveFlarePart(flare.spriteRef);
+    RemoveFlarePart(flare.lightRef);
+    RemoveFlarePart(flare.rootRef);
+}
+
+void DestroyFlare(int index, bool cancelTimer = true)
+{
+    Flare flare;
+    g_Flares.GetArray(index, flare, sizeof(Flare));
+    g_Flares.Erase(index);
+    if (flare.carrier != 0 && g_CarriedRef[flare.carrier] == flare.rootRef)
+    {
+        g_CarriedRef[flare.carrier] = 0;
+    }
+    if (flare.moving)
+    {
+        g_MovingFlares--;
+    }
+    if (cancelTimer)
+    {
+        delete flare.expiry;
+    }
+    RemoveFlareParts(flare);
+}
+
+void ClearFlare(int ref)
+{
+    if (ref != 0)
+    {
+        int index = g_Flares.FindValue(ref);
+        if (index != -1)
+        {
+            DestroyFlare(index);
+        }
+    }
+}
+
+void ClearAllFlares()
+{
+    for (int index = g_Flares.Length - 1; index >= 0; index--)
+    {
+        DestroyFlare(index);
+    }
+}
+
+public Action Timer_FlareExpired(Handle timer, int ref)
+{
+    int index = g_Flares.FindValue(ref);
+    if (index != -1)
+    {
+        DestroyFlare(index, false);
+    }
+    return Plugin_Stop;
+}
+
+// Carried flare
+
+bool GetCarryOrigin(int client, float origin[3])
+{
+    int attachment = LookupEntityAttachment(client, FLARE_ATTACHMENT);
+    float angles[3];
+    return attachment > 0 && GetEntityAttachment(client, attachment, origin, angles);
+}
+
+bool AttachCarriedFlare(int entity, int client)
+{
+    if (!ParentFlarePart(entity, client))
+    {
+        return false;
+    }
+    SetVariantString(FLARE_ATTACHMENT);
+    if (!AcceptEntityInput(entity, "SetParentAttachment"))
+    {
+        return false;
+    }
+    static const float offset[3] = {2.0, 2.0, 7.0};
+    static const float angles[3] = {25.0, 90.0, -90.0};
+    TeleportEntity(entity, offset, angles, NULL_VECTOR);
+    return true;
+}
+
+// Thrown flare
+
+bool GetThrowOrigin(int client, float origin[3], float velocity[3])
+{
+    float angles[3], eye[3], forwardEnd[3];
+    GetClientEyePosition(client, eye);
+    GetClientEyeAngles(client, angles);
+    GetAngleVectors(angles, velocity, NULL_VECTOR, NULL_VECTOR);
+    for (int axis = 0; axis < 3; axis++)
+    {
+        forwardEnd[axis] = eye[axis] + 18.0 * velocity[axis];
+    }
+    TR_TraceHullFilter(eye, forwardEnd, g_FlareMins, g_FlareMaxs, MASK_SOLID_BRUSHONLY, TraceFlareWorld);
+    if (TR_StartSolid())
+    {
+        return false;
+    }
+    TR_GetEndPosition(origin);
+    if (TR_DidHit())
+    {
+        float normal[3];
+        TR_GetPlaneNormal(INVALID_HANDLE, normal);
+        for (int axis = 0; axis < 3; axis++)
+        {
+            origin[axis] += 0.15 * normal[axis];
+        }
+    }
+    ScaleVector(velocity, FLARE_SPEED);
+    return true;
+}
+
+public bool TraceFlareWorld(int entity, int contentsMask, any data)
+{
+    return entity == 0;
+}
+
+public void OnGameFrame()
+{
+    if (g_MovingFlares == 0)
+    {
+        return;
+    }
+    int tick = GetGameTickCount();
+    int steps = tick - g_LastPhysicsTick;
+    if (steps <= 0)
+    {
+        return;
+    }
+    g_LastPhysicsTick = tick;
+    if (steps > MAX_PHYSICS_STEPS)
+    {
+        steps = MAX_PHYSICS_STEPS;
+    }
+    float dt = GetTickInterval();
+    Flare flare;
+    for (int index = g_Flares.Length - 1; index >= 0; index--)
+    {
+        g_Flares.GetArray(index, flare, sizeof(Flare));
+        if (!flare.moving)
+        {
+            continue;
+        }
+        int root = EntRefToEntIndex(flare.rootRef);
+        if (root == INVALID_ENT_REFERENCE)
+        {
+            DestroyFlare(index);
+            continue;
+        }
+        for (int step = 0; step < steps && flare.moving; step++)
+        {
+            flare.moving = StepThrownFlare(root, flare.velocity, dt);
+        }
+        if (!flare.moving)
+        {
+            g_MovingFlares--;
+        }
+        g_Flares.SetArray(index, flare, sizeof(Flare));
+    }
+}
+
+bool StepThrownFlare(int root, float velocity[3], float dt)
+{
+    float origin[3], end[3];
+    GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", origin);
+    velocity[2] -= FLARE_GRAVITY * dt;
+    for (int axis = 0; axis < 3; axis++)
+    {
+        end[axis] = origin[axis] + velocity[axis] * dt;
+    }
+    TR_TraceHullFilter(origin, end, g_FlareMins, g_FlareMaxs, MASK_SOLID_BRUSHONLY, TraceFlareWorld);
+    if (TR_StartSolid())
+    {
+        return false;
+    }
+    TR_GetEndPosition(end);
+    bool moving = true;
+    if (TR_DidHit())
+    {
+        float normal[3];
+        TR_GetPlaneNormal(INVALID_HANDLE, normal);
+        float normalSpeed = GetVectorDotProduct(velocity, normal);
+        for (int axis = 0; axis < 3; axis++)
+        {
+            // Dampen the tangent along the surface and reflect the normal component.
+            velocity[axis] = 0.68 * (velocity[axis] - normalSpeed * normal[axis]) - 0.42 * normalSpeed * normal[axis];
+            end[axis] += 0.15 * normal[axis];
+        }
+        moving = normal[2] <= 0.65 || GetVectorLength(velocity) >= 35.0;
+    }
+    TeleportEntity(root, end, NULL_VECTOR, NULL_VECTOR);
+    return moving;
 }
