@@ -17,7 +17,7 @@ The game uses its slot bindings for the number keys. If 6, 7 or 9 are unbound, u
 
 You start with two flares. Carrying or throwing uses one after successful creation, and you regain one every 600 seconds by default, up to two. Carrying and throwing are independent, and you can carry one at a time. Flare stock, refill progress and color persist through map changes for your current connection.
 
-Flares last 60 seconds by default. Both use the stock dropped flashlight as a single-piece flare substitute, with the glow at its lens. A carried flare clears on death or Idle. A thrown flare tumbles, bounces, lights the area after landing and keeps burning if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
+Flares last 60 seconds by default. The carried flare uses the stock flare model, positioned to expose the long rod at the rear hip. It clears on death or Idle. The thrown flare uses the stock dropped flashlight as its physics body, with the glow at its lens. It keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
 
 ## Install
 
@@ -63,7 +63,7 @@ The `.smx` files go to `dist/sourcemod-1.11/` and `dist/sourcemod-1.12/`. Warnin
 
 ## Compatibility
 
-The carried flare uses the stock `pills` attachment. A custom Survivor model needs that attachment to carry a flare. Stock thrown-flare smoke retains its original color. The engine drives flight and rotation, and a hull trace handles bounces against static map geometry. Carry placement, flight smoothness and close-range brightness require in-game checks, along with shared visibility, personal light isolation and server plugin compatibility.
+The carried flare uses the stock `pills` attachment. Its position is fitted to the stock Survivors, so custom models with that attachment may place it differently. The thrown flare uses native VPhysics for flight, rotation and collisions. Stock thrown-flare smoke retains its original color. Carry placement, flight and collision behavior require in-game checks, along with shared visibility, personal light isolation and server plugin compatibility.
 
 ## License
 
