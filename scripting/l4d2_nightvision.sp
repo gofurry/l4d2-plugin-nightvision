@@ -2,6 +2,7 @@
  * Copyright (c) 2026 Faolan Grey
  * SPDX-License-Identifier: MIT
  * Dynamic light implementation adapted from L4D2 Players (nightvision.inc).
+ * Flare healing uses the health-buffer and timing approach from L4D2 Gnome Healer.
  */
 
 #include <sourcemod>
@@ -12,12 +13,14 @@
 #pragma newdecls required
 
 #define SURVIVOR_TEAM 2
+#define INFECTED_TEAM 3
 #define INPUT_COOLDOWN 0.45
 #define NO_SHIFT_PRESS -1.0
 #define DISTANCE_STEP 125.0
 #define MAX_DISTANCE_LEVEL 8
 #define MAX_DISTANCE (DISTANCE_STEP * MAX_DISTANCE_LEVEL)
 #define FLARE_STOCK_MAX 2
+#define FLARE_LIGHT_COLORS 3
 #define CARRIED_FLARE_MODEL "models/props_lighting/light_flares.mdl"
 #define THROWN_FLARE_MODEL "models/props_lighting/flashlight_dropped_01.mdl"
 #define FLARE_PHYSICS_MODEL "models/props_junk/garbage_spraypaintcan01a_fullsheet.mdl"
@@ -28,12 +31,24 @@
 #define FLARE_SPEED 720.0
 #define FLARE_LIFT 160.0
 #define SOLID_BSP 1
+#define AURA_UPDATE_INTERVAL 0.25
+#define AURA_RADIUS 450.0
+#define AURA_HEIGHT 128.0
+#define AURA_LIGHT_RADIUS 100.0
+#define AURA_HEALTH_CAP 80.0
+#define AURA_HEAL_AMOUNT 1.0
+#define AURA_HEAL_INTERVAL 2.0
+#define AURA_CARRIER_HEAL_INTERVAL 2.5
+#define AURA_SPEED_MULTIPLIER 1.05
+#define AURA_CARRIER_SPEED_MULTIPLIER 1.08
+#define AURA_DAMAGE_MULTIPLIER 0.90
+#define AURA_CARRIER_DAMAGE_MULTIPLIER 0.85
 
 public Plugin myinfo =
 {
     name = "L4D2 Night Vision",
     author = "Faolan Grey",
-    description = "Personal night vision and shared flare lighting for L4D2 Survivors",
+    description = "Personal night vision and shared flares with optional auras",
     version = "1.0.0",
     url = "https://github.com/gofurry/l4d2-plugin-nightvision"
 };
@@ -46,6 +61,7 @@ ConVar g_FlareRecharge;
 ConVar g_FlareDuration;
 ConVar g_CarryDistance;
 ConVar g_ThrowDistance;
+ConVar g_PillsDecay;
 
 int g_LightRef[MAXPLAYERS + 1];
 int g_PersonalLevel[MAXPLAYERS + 1]; // Zero uses the server default.
@@ -59,14 +75,27 @@ bool g_RoundActive;
 
 int g_CarriedRef[MAXPLAYERS + 1];
 bool g_ShowCarriedFlare[MAXPLAYERS + 1];
-static const char g_PaletteNames[][] = {"暖橙", "红橙", "白橙"};
-static const char g_PaletteRGB[][] = {"255 165 75", "255 65 30", "255 225 180"};
+static const char g_PaletteNames[][] = {"暖橙", "红橙", "白橙", "绿色", "紫色", "蓝色"};
+static const char g_PaletteRGB[][] = {
+    "255 165 75", "255 65 30", "255 225 180", "80 220 120", "170 100 255", "70 145 255"
+};
+static const char g_FlareModeNames[][] = {"照明", "治疗", "加速", "减伤"};
+
+enum FlareMode
+{
+    Flare_Light,
+    Flare_Heal,
+    Flare_Speed,
+    Flare_Guard,
+    Flare_ModeCount
+}
 
 enum struct FlareSupply
 {
     int count;
     float nextRefill;
     int color;
+    FlareMode mode;
 }
 
 StringMap g_FlareSupply; // Engine user IDs survive changelevel and identify a connection.
@@ -80,6 +109,8 @@ enum struct Flare
     int particleRef;
     int carrier; // Only carried flares are associated with a client slot.
     Handle expiry;
+    FlareMode mode;
+    int color;
 }
 
 ArrayList g_Flares;
@@ -88,6 +119,36 @@ bool g_FlarePhysicsModelReady;
 bool g_FlareParticleReady;
 static const float g_CarriedFlareTip[3] = {1.08, 1.46, 0.60}; // Long rod's exposed end, in model space.
 static const float g_ThrownFlareTip[3] = {0.0, 5.2, 1.65}; // Stock flashlight lens, in model space.
+
+enum AuraRole
+{
+    Aura_None,
+    Aura_Ally,
+    Aura_Carrier
+}
+
+enum struct AuraTarget
+{
+    bool eligible;
+    float origin[3];
+    int coverage;
+    FlareMode carriedMode;
+}
+
+enum struct AuraMovement
+{
+    AuraRole role;
+    bool relinquished;
+    float baseValue;
+    float appliedValue;
+}
+
+bool g_AuraGameMode;
+Handle g_AuraTimer;
+AuraRole g_HealRole[MAXPLAYERS + 1];
+float g_NextAuraHeal[MAXPLAYERS + 1];
+AuraMovement g_AuraMovement[MAXPLAYERS + 1];
+AuraRole g_GuardRole[MAXPLAYERS + 1];
 
 public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errorLength)
 {
@@ -109,6 +170,10 @@ public void OnPluginStart()
     {
         g_LightRef[client] = INVALID_ENT_REFERENCE;
         g_LastShiftPress[client] = NO_SHIFT_PRESS;
+        if (IsClientInGame(client))
+        {
+            OnClientPutInServer(client);
+        }
         if (IsHuman(client))
         {
             g_ShiftDown[client] = (GetClientButtons(client) & IN_SPEED) != 0;
@@ -125,7 +190,7 @@ public void OnPluginStart()
         0, true, 0.0, true, 1.0);
     g_FlareRecharge = CreateConVar("sm_nv_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
         0, true, 1.0);
-    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
+    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "60.0", "Lifetime of each new flare in seconds.",
         0, true, 1.0);
     g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "300.0", "Light radius of new carried flares.",
         0, true, 1.0);
@@ -135,12 +200,20 @@ public void OnPluginStart()
     g_Distance.AddChangeHook(OnDistanceChanged);
     g_FlareEnabled.AddChangeHook(OnFlareEnabledChanged);
     g_FlareRecharge.AddChangeHook(OnFlareRechargeChanged);
+    g_PillsDecay = FindConVar("pain_pills_decay_rate");
+    ConVar gameMode = FindConVar("mp_gamemode");
+    char mode[32];
+    gameMode.GetString(mode, sizeof(mode));
+    g_AuraGameMode = IsAuraGameMode(mode);
+    gameMode.AddChangeHook(OnAuraGameModeChanged);
     AutoExecConfig(true, "l4d2_nightvision");
 
     RegConsoleCmd("sm_nv", Command_NightVision, "Open or close the night vision menu.");
     RegConsoleCmd("sm_nvpreview", Command_FlarePreview, "Show or hide your own carried flare model.");
 
     HookEvent("player_death", Event_PlayerDeath);
+    HookEvent("player_incapacitated", Event_AuraIneligible);
+    HookEvent("player_ledge_grab", Event_AuraIneligible);
     HookEvent("player_team", Event_PlayerTeam);
     HookEvent("player_bot_replace", Event_PlayerBotReplace);
     HookEvent("player_disconnect", Event_PlayerDisconnect, EventHookMode_Pre);
@@ -176,6 +249,12 @@ public void OnPluginEnd()
     delete g_FlareSupply;
 }
 
+public void OnClientPutInServer(int client)
+{
+    SDKUnhook(client, SDKHook_OnTakeDamage, OnAuraDamage);
+    SDKHookEx(client, SDKHook_OnTakeDamage, OnAuraDamage);
+}
+
 public void OnClientDisconnect(int client)
 {
     ClearPlayerEffects(client);
@@ -200,11 +279,9 @@ public Action Command_FlarePreview(int client, int args)
     }
     if (g_CarriedRef[client] == 0 || EntRefToEntIndex(g_CarriedRef[client]) == INVALID_ENT_REFERENCE)
     {
-        PrintToChat(client, "[夜视仪] 请先携带照明弹再开启预览。");
         return Plugin_Handled;
     }
     g_ShowCarriedFlare[client] = !g_ShowCarriedFlare[client];
-    PrintToChat(client, g_ShowCarriedFlare[client] ? "[夜视仪] 携带模型预览已开启。" : "[夜视仪] 携带模型预览已关闭。");
     return Plugin_Handled;
 }
 
@@ -276,6 +353,7 @@ void ShowNightVisionMenu(int client)
     bool active = EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE;
     bool canThrow = g_FlareEnabled.BoolValue && supply.count > 0;
     bool carrying = EntRefToEntIndex(g_CarriedRef[client]) > MaxClients;
+    FlareMode mode = g_AuraGameMode ? supply.mode : Flare_Light;
     Panel panel = new Panel();
     panel.SetTitle("夜视仪");
     char line[80];
@@ -306,8 +384,10 @@ void ShowNightVisionMenu(int client)
     panel.DrawItem(carrying ? "携带照明弹（携带中）" : "携带照明弹",
         canThrow && !carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawItem("发射照明弹", canThrow ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    Format(line, sizeof(line), "照明弹颜色：%s", g_PaletteNames[supply.color]);
-    panel.DrawItem(line);
+    Format(line, sizeof(line), "照明弹颜色：%s", g_PaletteNames[GetFlareColor(mode, supply.color)]);
+    panel.DrawItem(line, mode == Flare_Light ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    Format(line, sizeof(line), "照明弹模式：%s", g_FlareModeNames[mode]);
+    panel.DrawItem(line, g_AuraGameMode ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawText(" ");
     panel.CurrentKey = 9;
     panel.DrawItem("关闭菜单");
@@ -337,6 +417,7 @@ public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int k
         case 2, 3, 4: ChangePersonalRange(client, key);
         case 5, 6: UseFlare(client, key == 5);
         case 7: CycleFlareColor(client);
+        case 8: CycleFlareMode(client);
     }
 
     ShowNightVisionMenu(client);
@@ -389,11 +470,10 @@ void ToggleNightVision(int client)
     if (EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE)
     {
         ClearClientLight(client);
-        PrintToChat(client, "[夜视仪] 已关闭。");
     }
-    else if (CreateLight(client))
+    else
     {
-        PrintToChat(client, "[夜视仪] 已开启。");
+        CreateLight(client);
     }
 }
 
@@ -418,6 +498,15 @@ void ChangePersonalRange(int client, int key)
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
 {
     ClearPlayerEffectsByUserId(event.GetInt("userid"));
+}
+
+public void Event_AuraIneligible(Event event, const char[] name, bool dontBroadcast)
+{
+    int client = GetClientOfUserId(event.GetInt("userid"));
+    if (client != 0)
+    {
+        ResetAuraTarget(client);
+    }
 }
 
 public void Event_PlayerTeam(Event event, const char[] name, bool dontBroadcast)
@@ -486,13 +575,12 @@ void ApplyLightDistance(int client)
     }
 }
 
-bool CreateLight(int client)
+void CreateLight(int client)
 {
     int entity = CreateEntityByName("light_dynamic");
     if (entity == -1)
     {
-        LogError("Could not create the night vision light for %N.", client);
-        return false;
+        return;
     }
 
     char distance[16];
@@ -504,8 +592,7 @@ bool CreateLight(int client)
     if (!DispatchSpawn(entity))
     {
         RemoveEntity(entity);
-        LogError("Could not spawn the night vision light for %N.", client);
-        return false;
+        return;
     }
     ActivateEntity(entity);
 
@@ -516,13 +603,11 @@ bool CreateLight(int client)
     if (!AcceptEntityInput(entity, "SetParent", client, entity) || !SDKHookEx(entity, SDKHook_SetTransmit, OnLightTransmit))
     {
         RemoveEntity(entity);
-        LogError("Could not attach or restrict the night vision light for %N.", client);
-        return false;
+        return;
     }
 
     g_LightRef[client] = EntIndexToEntRef(entity);
     AcceptEntityInput(entity, "TurnOn");
-    return true;
 }
 
 public Action OnLightTransmit(int entity, int client)
@@ -555,6 +640,7 @@ void ClearPlayerEffects(int client)
     CloseNightVisionMenu(client);
     ClearClientLight(client);
     ClearFlare(g_CarriedRef[client]);
+    ResetAuraTarget(client);
 }
 
 void ClearRoundEffects()
@@ -576,6 +662,7 @@ void ReadFlareSupply(int client, char key[12], FlareSupply supply, float now)
     if (!g_FlareSupply.GetArray(key, supply, sizeof(FlareSupply)))
     {
         supply.count = FLARE_STOCK_MAX;
+        supply.mode = Flare_Light;
         return;
     }
     RefreshFlareStock(supply, now, g_FlareRecharge.FloatValue);
@@ -627,17 +714,9 @@ void UseFlare(int client, bool carry)
         return;
     }
 
-    bool blocked = false;
-    if (!CreateFlare(client, carry, supply.color, blocked))
+    FlareMode mode = g_AuraGameMode ? supply.mode : Flare_Light;
+    if (!CreateFlare(client, carry, mode, GetFlareColor(mode, supply.color)))
     {
-        if (blocked)
-        {
-            PrintToChat(client, "[夜视仪] 发射位置被挡住，请远离障碍物。");
-        }
-        else
-        {
-            PrintToChat(client, carry ? "[夜视仪] 无法在后腰附着照明弹。" : "[夜视仪] 无法发射照明弹。");
-        }
         return;
     }
 
@@ -654,8 +733,30 @@ void CycleFlareColor(int client)
     FlareSupply supply;
     char key[12];
     ReadFlareSupply(client, key, supply, GetTickedTime());
-    supply.color = (supply.color + 1) % sizeof(g_PaletteNames);
+    if (g_AuraGameMode && supply.mode != Flare_Light)
+    {
+        return;
+    }
+    supply.color = (supply.color + 1) % FLARE_LIGHT_COLORS;
     g_FlareSupply.SetArray(key, supply, sizeof(FlareSupply));
+}
+
+void CycleFlareMode(int client)
+{
+    if (!g_AuraGameMode)
+    {
+        return;
+    }
+    FlareSupply supply;
+    char key[12];
+    ReadFlareSupply(client, key, supply, GetTickedTime());
+    supply.mode = view_as<FlareMode>((view_as<int>(supply.mode) + 1) % view_as<int>(Flare_ModeCount));
+    g_FlareSupply.SetArray(key, supply, sizeof(FlareSupply));
+}
+
+int GetFlareColor(FlareMode mode, int lightColor)
+{
+    return mode == Flare_Light ? lightColor : FLARE_LIGHT_COLORS + view_as<int>(mode) - 1;
 }
 
 // Shared flare entities and cleanup
@@ -683,7 +784,7 @@ void PrecacheFlareAssets()
     }
 }
 
-bool CreateFlare(int client, bool carry, int color, bool &blocked)
+bool CreateFlare(int client, bool carry, FlareMode mode, int color)
 {
     if (!g_FlareModelsReady)
     {
@@ -691,6 +792,8 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
     }
 
     Flare flare;
+    flare.mode = mode;
+    flare.color = color;
     float origin[3], velocity[3], angles[3];
     if (carry && !GetCarryOrigin(client, origin))
     {
@@ -698,7 +801,6 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
     }
     if (!carry && !GetThrowOrigin(client, origin, velocity, angles))
     {
-        blocked = true;
         return false;
     }
 
@@ -723,7 +825,6 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
     }
     if (modelRef == 0)
     {
-        LogError("Could not spawn the %s flare model.", carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL);
         RemoveFlareParts(flare);
         return false;
     }
@@ -736,15 +837,21 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
     GetEntPropVector(model, Prop_Data, "m_vecAbsOrigin", origin);
     float tip[3];
     tip = carry ? g_CarriedFlareTip : g_ThrownFlareTip;
-    flare.lightRef = CreateFlareLight(model, origin, tip, color, carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue);
-    flare.spriteRef = CreateFlareSprite(model, origin, tip, color);
-    if (g_FlareParticleReady)
+    float radius = mode == Flare_Light
+        ? (carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue) : AURA_LIGHT_RADIUS;
+    flare.lightRef = CreateFlareLight(model, origin, tip, flare.color, radius);
+    flare.spriteRef = CreateFlareSprite(model, origin, tip, flare.color);
+    if (mode != Flare_Light)
+    {
+        flare.particleRef = CreateAuraSmoke(model, origin, tip, flare.color);
+    }
+    else if (g_FlareParticleReady)
     {
         flare.particleRef = CreateFlareParticle(model, origin, tip);
     }
-    if (flare.lightRef == 0 || flare.spriteRef == 0)
+    if (flare.lightRef == 0 || flare.spriteRef == 0
+        || ((mode != Flare_Light || g_FlareParticleReady) && flare.particleRef == 0))
     {
-        LogError("Could not attach the flare light or sprite.");
         RemoveFlareParts(flare);
         return false;
     }
@@ -771,6 +878,10 @@ bool CreateFlare(int client, bool carry, int color, bool &blocked)
         StartThrownFlare(carrier, velocity);
     }
     g_Flares.PushArray(flare, sizeof(Flare));
+    if (mode != Flare_Light)
+    {
+        RefreshFlareAuras();
+    }
     return true;
 }
 
@@ -875,6 +986,27 @@ int CreateFlareParticle(int parent, const float origin[3], const float tip[3])
     return ref;
 }
 
+int CreateAuraSmoke(int parent, const float origin[3], const float tip[3], int color)
+{
+    int entity = CreateEntityByName("env_steam");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    DispatchKeyValue(entity, "angles", "-90 0 0");
+    DispatchKeyValue(entity, "InitialState", "1");
+    DispatchKeyValue(entity, "spawnflags", "1"); // Keep the tinted steam visible in darkness.
+    DispatchKeyValue(entity, "rendercolor", g_PaletteRGB[color]);
+    DispatchKeyValue(entity, "renderamt", "110");
+    DispatchKeyValue(entity, "StartSize", "2");
+    DispatchKeyValue(entity, "EndSize", "14");
+    DispatchKeyValue(entity, "SpreadSpeed", "10");
+    DispatchKeyValue(entity, "Speed", "26");
+    DispatchKeyValue(entity, "JetLength", "34");
+    DispatchKeyValue(entity, "Rate", "12");
+    return SpawnFlarePart(entity, origin, parent, tip);
+}
+
 void RemoveFlarePart(int ref)
 {
     int entity = EntRefToEntIndex(ref);
@@ -893,7 +1025,7 @@ void RemoveFlareParts(const Flare flare)
     RemoveFlarePart(flare.rootRef);
 }
 
-void DestroyFlare(int index, bool cancelTimer = true)
+FlareMode DestroyFlare(int index, bool cancelTimer = true)
 {
     Flare flare;
     g_Flares.GetArray(index, flare, sizeof(Flare));
@@ -908,17 +1040,24 @@ void DestroyFlare(int index, bool cancelTimer = true)
         delete flare.expiry;
     }
     RemoveFlareParts(flare);
+    return flare.mode;
 }
 
 void ClearFlare(int ref)
 {
-    if (ref != 0)
+    if (ref == 0)
     {
-        int index = g_Flares.FindValue(ref);
-        if (index != -1)
-        {
-            DestroyFlare(index);
-        }
+        return;
+    }
+    int index = g_Flares.FindValue(ref);
+    if (index == -1)
+    {
+        return;
+    }
+    FlareMode mode = DestroyFlare(index);
+    if (mode != Flare_Light)
+    {
+        RefreshFlareAuras();
     }
 }
 
@@ -928,6 +1067,7 @@ void ClearAllFlares()
     {
         DestroyFlare(index);
     }
+    StopFlareAuras();
 }
 
 public Action Timer_FlareExpired(Handle timer, int ref)
@@ -935,9 +1075,304 @@ public Action Timer_FlareExpired(Handle timer, int ref)
     int index = g_Flares.FindValue(ref);
     if (index != -1)
     {
-        DestroyFlare(index, false);
+        FlareMode mode = DestroyFlare(index, false);
+        if (mode != Flare_Light)
+        {
+            RefreshFlareAuras();
+        }
     }
     return Plugin_Stop;
+}
+
+// Flare auras
+
+bool IsAuraGameMode(const char[] mode)
+{
+    return StrEqual(mode, "coop", false) || StrEqual(mode, "realism", false);
+}
+
+public void OnAuraGameModeChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+{
+    g_AuraGameMode = IsAuraGameMode(newValue);
+    RefreshFlareAuras();
+}
+
+bool IsLivingSurvivor(int client)
+{
+    return IsClientInGame(client) && GetClientTeam(client) == SURVIVOR_TEAM && IsPlayerAlive(client);
+}
+
+bool IsAuraTarget(int client)
+{
+    return IsLivingSurvivor(client) && GetEntProp(client, Prop_Send, "m_isIncapacitated") == 0
+        && GetEntProp(client, Prop_Send, "m_isHangingFromLedge") == 0;
+}
+
+void ResetAuraTarget(int client)
+{
+    g_HealRole[client] = Aura_None;
+    g_NextAuraHeal[client] = 0.0;
+    SetAuraMovement(client, Aura_None);
+    g_GuardRole[client] = Aura_None;
+}
+
+void ClearAuraTargets()
+{
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        ResetAuraTarget(client);
+    }
+}
+
+void StopFlareAuras()
+{
+    delete g_AuraTimer;
+    ClearAuraTargets();
+}
+
+void RefreshFlareAuras()
+{
+    if (!UpdateFlareAuras())
+    {
+        delete g_AuraTimer;
+    }
+    else if (g_AuraTimer == null)
+    {
+        g_AuraTimer = CreateTimer(AURA_UPDATE_INTERVAL, Timer_FlareAuras, _, TIMER_REPEAT);
+    }
+}
+
+public Action Timer_FlareAuras(Handle timer)
+{
+    if (UpdateFlareAuras())
+    {
+        return Plugin_Continue;
+    }
+    g_AuraTimer = null;
+    return Plugin_Stop;
+}
+
+bool UpdateFlareAuras()
+{
+    if (!g_AuraGameMode || !g_MapActive || !g_RoundActive || g_Flares.Length == 0)
+    {
+        ClearAuraTargets();
+        return false;
+    }
+
+    AuraTarget targets[MAXPLAYERS + 1];
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (IsAuraTarget(client))
+        {
+            targets[client].eligible = true;
+            GetClientAbsOrigin(client, targets[client].origin);
+        }
+    }
+
+    bool hasSource = false;
+    Flare flare;
+    float center[3];
+    for (int index = g_Flares.Length - 1; index >= 0; index--)
+    {
+        g_Flares.GetArray(index, flare, sizeof(Flare));
+        if (flare.mode == Flare_Light)
+        {
+            continue;
+        }
+        int root = EntRefToEntIndex(flare.rootRef);
+        if (root == INVALID_ENT_REFERENCE)
+        {
+            DestroyFlare(index);
+            continue;
+        }
+        if (flare.carrier != 0)
+        {
+            if (!IsLivingSurvivor(flare.carrier))
+            {
+                continue;
+            }
+            GetClientAbsOrigin(flare.carrier, center);
+            targets[flare.carrier].carriedMode = flare.mode;
+        }
+        else
+        {
+            GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", center);
+        }
+        hasSource = true;
+
+        int mask = 1 << view_as<int>(flare.mode);
+        for (int client = 1; client <= MaxClients; client++)
+        {
+            if (!targets[client].eligible || FloatAbs(targets[client].origin[2] - center[2]) > AURA_HEIGHT)
+            {
+                continue;
+            }
+            float dx = targets[client].origin[0] - center[0];
+            float dy = targets[client].origin[1] - center[1];
+            if (dx * dx + dy * dy <= AURA_RADIUS * AURA_RADIUS)
+            {
+                targets[client].coverage |= mask;
+            }
+        }
+    }
+
+    float now = GetGameTime();
+    float decay = g_PillsDecay.FloatValue;
+    for (int client = 1; client <= MaxClients; client++)
+    {
+        if (!targets[client].eligible)
+        {
+            ResetAuraTarget(client);
+            continue;
+        }
+        UpdateAuraHealing(client, GetAuraRole(targets[client], Flare_Heal), now, decay);
+        bool inSpeedAura = (targets[client].coverage & (1 << view_as<int>(Flare_Speed))) != 0;
+        SetAuraMovement(client, GetAuraRole(targets[client], Flare_Speed), inSpeedAura);
+        g_GuardRole[client] = GetAuraRole(targets[client], Flare_Guard);
+    }
+    return hasSource;
+}
+
+AuraRole GetAuraRole(const AuraTarget target, FlareMode mode)
+{
+    if (target.carriedMode != Flare_Light)
+    {
+        return target.carriedMode == mode ? Aura_Carrier : Aura_None;
+    }
+    return (target.coverage & (1 << view_as<int>(mode))) != 0 ? Aura_Ally : Aura_None;
+}
+
+void UpdateAuraHealing(int client, AuraRole role, float now, float decay)
+{
+    float buffer;
+    float room;
+    if (role != Aura_None)
+    {
+        buffer = GetEntPropFloat(client, Prop_Send, "m_healthBuffer");
+        float elapsed = now - GetEntPropFloat(client, Prop_Send, "m_healthBufferTime");
+        if (elapsed > 0.0)
+        {
+            buffer -= elapsed * decay;
+        }
+        if (buffer < 0.0)
+        {
+            buffer = 0.0;
+        }
+        room = AURA_HEALTH_CAP - float(GetClientHealth(client)) - buffer;
+        if (room <= 0.0)
+        {
+            role = Aura_None;
+        }
+    }
+
+    float interval = role == Aura_Carrier ? AURA_CARRIER_HEAL_INTERVAL : AURA_HEAL_INTERVAL;
+    if (role == Aura_None)
+    {
+        g_NextAuraHeal[client] = 0.0;
+    }
+    else if (g_HealRole[client] != role)
+    {
+        g_NextAuraHeal[client] = now + interval;
+    }
+    else if (now >= g_NextAuraHeal[client])
+    {
+        SetEntPropFloat(client, Prop_Send, "m_healthBuffer", buffer + (room < AURA_HEAL_AMOUNT ? room : AURA_HEAL_AMOUNT));
+        SetEntPropFloat(client, Prop_Send, "m_healthBufferTime", now);
+        if (room <= AURA_HEAL_AMOUNT)
+        {
+            role = Aura_None;
+        }
+        g_NextAuraHeal[client] = role == Aura_None ? 0.0 : now + interval;
+    }
+    g_HealRole[client] = role;
+}
+
+void SetAuraMovement(int client, AuraRole role, bool inSpeedAura = false)
+{
+    AuraMovement state;
+    state = g_AuraMovement[client];
+    if (state.role == Aura_None && role == Aura_None)
+    {
+        if (!inSpeedAura)
+        {
+            g_AuraMovement[client].relinquished = false;
+        }
+        return;
+    }
+    if (!IsClientInGame(client))
+    {
+        g_AuraMovement[client].role = Aura_None;
+        g_AuraMovement[client].relinquished = false;
+        return;
+    }
+
+    float current = GetEntPropFloat(client, Prop_Send, "m_flLaggedMovementValue");
+    if (state.role != Aura_None && current != state.appliedValue)
+    {
+        state.relinquished = true;
+    }
+
+    if (role == Aura_None)
+    {
+        if (!state.relinquished)
+        {
+            SetEntPropFloat(client, Prop_Send, "m_flLaggedMovementValue", state.baseValue);
+        }
+        state.relinquished = state.relinquished && inSpeedAura;
+    }
+    else if (role != state.role && !state.relinquished)
+    {
+        if (state.role == Aura_None)
+        {
+            state.baseValue = current;
+        }
+        float multiplier = role == Aura_Carrier ? AURA_CARRIER_SPEED_MULTIPLIER : AURA_SPEED_MULTIPLIER;
+        state.appliedValue = state.baseValue * multiplier;
+        SetEntPropFloat(client, Prop_Send, "m_flLaggedMovementValue", state.appliedValue);
+    }
+    state.role = role;
+    g_AuraMovement[client] = state;
+}
+
+public Action OnAuraDamage(int victim, int &attacker, int &inflictor, float &damage, int &damageType)
+{
+    AuraRole role = g_GuardRole[victim];
+    if (role == Aura_None || damage <= 0.0 || (damageType & (DMG_FALL | DMG_DROWN | DMG_DISSOLVE)) != 0
+        || !IsAuraTarget(victim) || !IsInfectedDamage(attacker == 0 ? inflictor : attacker))
+    {
+        return Plugin_Continue;
+    }
+    damage *= role == Aura_Carrier ? AURA_CARRIER_DAMAGE_MULTIPLIER : AURA_DAMAGE_MULTIPLIER;
+    return Plugin_Changed;
+}
+
+bool IsInfectedDamage(int source)
+{
+    if (source <= 0)
+    {
+        return false;
+    }
+    if (source <= MaxClients)
+    {
+        return IsClientInGame(source) && GetClientTeam(source) == INFECTED_TEAM;
+    }
+    if (!IsValidEntity(source))
+    {
+        return false;
+    }
+    char className[32];
+    GetEntityClassname(source, className, sizeof(className));
+    if (StrEqual(className, "infected") || StrEqual(className, "witch"))
+    {
+        return true;
+    }
+    if (StrEqual(className, "tank_rock") || StrEqual(className, "insect_swarm") || StrEqual(className, "spitter_projectile"))
+    {
+        int owner = GetEntPropEnt(source, Prop_Data, "m_hOwnerEntity");
+        return owner > 0 && owner <= MaxClients && IsClientInGame(owner) && GetClientTeam(owner) == INFECTED_TEAM;
+    }
+    return false;
 }
 
 // Carried flare
@@ -1080,13 +1515,11 @@ int CreateFlarePhysicsCarrier(const float origin[3], const float angles[3])
 {
     if (!g_FlarePhysicsModelReady)
     {
-        LogError("Could not precache the flare physics carrier (%s).", FLARE_PHYSICS_MODEL);
         return 0;
     }
     int carrier = CreateEntityByName("prop_physics");
     if (carrier == -1)
     {
-        LogError("Could not allocate the flare physics carrier.");
         return 0;
     }
     DispatchKeyValue(carrier, "model", FLARE_PHYSICS_MODEL);
@@ -1100,13 +1533,10 @@ int CreateFlarePhysicsCarrier(const float origin[3], const float angles[3])
     int ref = SpawnFlarePart(carrier, origin);
     if (ref == 0)
     {
-        LogError("Could not spawn the flare physics carrier (%s).", FLARE_PHYSICS_MODEL);
         return 0;
     }
-    MoveType moveType = GetEntityMoveType(carrier);
-    if (moveType != MOVETYPE_VPHYSICS)
+    if (GetEntityMoveType(carrier) != MOVETYPE_VPHYSICS)
     {
-        LogError("Flare physics carrier %s spawned with move type %d (expected VPhysics).", FLARE_PHYSICS_MODEL, moveType);
         RemoveFlarePart(ref);
         return 0;
     }
@@ -1120,10 +1550,7 @@ void StartThrownFlare(int root, const float velocity[3])
     // TeleportEntity with only velocity sets the rigid body's linear velocity at launch.
     TeleportEntity(root, NULL_VECTOR, NULL_VECTOR, velocity);
     SetVariantString("self.ApplyLocalAngularVelocityImpulse(Vector(300, 45, 70))");
-    if (!AcceptEntityInput(root, "RunScriptCode"))
-    {
-        LogError("Thrown flare launch spin input is unavailable.");
-    }
+    AcceptEntityInput(root, "RunScriptCode");
 }
 
 public bool IgnoreFlareInTraces(int entity, int collisionGroup, int contentsMask, bool originalResult)
