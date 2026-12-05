@@ -190,7 +190,7 @@ public void OnPluginStart()
         0, true, 0.0, true, 1.0);
     g_FlareRecharge = CreateConVar("sm_nv_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
         0, true, 1.0);
-    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "60.0", "Lifetime of each new flare in seconds.",
+    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
         0, true, 1.0);
     g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "300.0", "Light radius of new carried flares.",
         0, true, 1.0);
@@ -273,16 +273,21 @@ public Action Command_NightVision(int client, int args)
 
 public Action Command_FlarePreview(int client, int args)
 {
-    if (!IsHuman(client))
+    if (ToggleFlarePreview(client) && g_MenuOpen[client] && GetClientMenu(client) == MenuSource_RawPanel)
     {
-        return Plugin_Handled;
+        ShowNightVisionMenu(client);
     }
-    if (g_CarriedRef[client] == 0 || EntRefToEntIndex(g_CarriedRef[client]) == INVALID_ENT_REFERENCE)
+    return Plugin_Handled;
+}
+
+bool ToggleFlarePreview(int client)
+{
+    if (!IsHuman(client) || EntRefToEntIndex(g_CarriedRef[client]) <= MaxClients)
     {
-        return Plugin_Handled;
+        return false;
     }
     g_ShowCarriedFlare[client] = !g_ShowCarriedFlare[client];
-    return Plugin_Handled;
+    return true;
 }
 
 void ToggleNightVisionMenu(int client)
@@ -352,7 +357,9 @@ void ShowNightVisionMenu(int client)
     float distance = GetLightDistance(client);
     bool active = EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE;
     bool canThrow = g_FlareEnabled.BoolValue && supply.count > 0;
-    bool carrying = EntRefToEntIndex(g_CarriedRef[client]) > MaxClients;
+    int carriedIndex = EntRefToEntIndex(g_CarriedRef[client]) > MaxClients
+        ? g_Flares.FindValue(g_CarriedRef[client]) : -1;
+    bool carrying = carriedIndex != -1;
     FlareMode mode = g_AuraGameMode ? supply.mode : Flare_Light;
     Panel panel = new Panel();
     panel.SetTitle("夜视仪");
@@ -381,8 +388,14 @@ void ShowNightVisionMenu(int client)
     panel.DrawItem("增大照明范围", distance < MAX_DISTANCE ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawItem("减小照明范围", distance > DISTANCE_STEP ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawItem("恢复默认范围", g_PersonalLevel[client] != 0 ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    panel.DrawItem(carrying ? "携带照明弹（携带中）" : "携带照明弹",
-        canThrow && !carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    strcopy(line, sizeof(line), "携带照明弹");
+    if (carrying)
+    {
+        Flare flare;
+        g_Flares.GetArray(carriedIndex, flare, sizeof(Flare));
+        Format(line, sizeof(line), "携带照明弹（携带中：%s）", g_FlareModeNames[flare.mode]);
+    }
+    panel.DrawItem(line, canThrow && !carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawItem("发射照明弹", canThrow ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     Format(line, sizeof(line), "照明弹颜色：%s", g_PaletteNames[GetFlareColor(mode, supply.color)]);
     panel.DrawItem(line, mode == Flare_Light ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
@@ -390,7 +403,8 @@ void ShowNightVisionMenu(int client)
     panel.DrawItem(line, g_AuraGameMode ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawText(" ");
     panel.CurrentKey = 9;
-    panel.DrawItem("关闭菜单");
+    panel.DrawItem(carrying && g_ShowCarriedFlare[client] ? "隐藏自己的照明棒" : "显示自己的照明棒",
+        carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     g_MenuOpen[client] = panel.Send(client, HandleNightVisionMenu, 20);
     delete panel;
 }
@@ -405,7 +419,7 @@ public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int k
     {
         return 0;
     }
-    if (key == 9 || !CanToggle(client))
+    if (!CanToggle(client))
     {
         HideNightVisionPanel(client);
         return 0;
@@ -418,6 +432,7 @@ public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int k
         case 5, 6: UseFlare(client, key == 5);
         case 7: CycleFlareColor(client);
         case 8: CycleFlareMode(client);
+        case 9: ToggleFlarePreview(client);
     }
 
     ShowNightVisionMenu(client);

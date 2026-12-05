@@ -12,13 +12,13 @@ Personal white-light night vision and shared flares for living human Survivors i
 | 6 | Throw a flare toward your crosshair |
 | 7 | Cycle warm orange, red-orange and white-orange in lighting mode. Aura colors are fixed. |
 | 8 | Cycle lighting, healing, speed and damage reduction for your next flare |
-| 9 | Close the menu |
+| 9 | Show or hide your own carried flare model |
 
 The game uses its slot bindings for the number keys. If a key is unbound, enter the corresponding `menuselect` command while the menu is open, for example `menuselect 8`. Double-tapping Shift or typing `!nv` also closes the menu.
 
 You start with two flares. Carrying or throwing uses one after successful creation, and you regain one every 600 seconds by default, up to two. You can carry one at a time and throw independently. Stock, refill progress, mode and color persist through map changes for your current connection. Each flare keeps the mode and color selected when lit.
 
-Flares last 60 seconds by default. Lighting mode uses stock smoke and sparks, a colored glow at the tip, and shared light. A carried flare clears on death or Idle. A thrown flare keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
+Flares last 120 seconds by default. Lighting mode uses stock smoke and sparks, a colored glow at the tip, and shared light. A carried flare clears on death or Idle. A thrown flare keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Your personal range resets at round end, on disconnect or when the main switch is turned off.
 
 In Coop and Realism, auras affect standing human and bot Survivors within 450 units horizontally and 128 units vertically, including through walls. Thrown flares grant the nearby effect. Aura carriers receive only their own carrier effect. Nearby effects of different types can coexist, with one effect per type.
 
@@ -30,7 +30,7 @@ In Coop and Realism, auras affect standing human and bot Survivors within 450 un
 
 Aura flares use 100-unit dim light, a tinted glow and stock tinted steam. The plugin runs silently.
 
-Other players can see your carried flare. To preview it yourself, pick option 5, switch to `thirdpersonshoulder` in the client console, then enter `sm_nvpreview` in the console or `!nvpreview` in chat. Repeat the preview command to hide it and use `firstperson` to restore the camera. The preview ends when the carried flare is removed.
+Other players can see your carried flare. Option 5 shows the mode of the flare you are carrying. To see the model yourself, switch to `thirdpersonshoulder` in the client console, then press menu key 9 or type `!nvpreview` in chat (`sm_nvpreview` in the console). Repeat to hide the model. Use `firstperson` to restore the camera. The preview ends when the carried flare is removed.
 
 ## Install
 
@@ -42,10 +42,10 @@ If you also run L4D2 Players, set `sm_l4dp_nightvision_enabled 0` in its configu
 
 ## Configuration
 
-SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. Existing files keep their saved values. If your file still sets the two-minute lifetime, set `sm_nv_flare_duration 60.0` for newly lit flares.
+SourceMod generates `left4dead2/cfg/sourcemod/l4d2_nightvision.cfg`. Existing files keep their saved values. If your file still sets a 60-second lifetime, set `sm_nv_flare_duration 120.0` for newly lit flares.
 
 ```text
-sm_nv_flare_duration 60.0
+sm_nv_flare_duration 120.0
 sm_nv_flare_carry_distance 300.0
 sm_nv_flare_throw_distance 500.0
 ```
@@ -57,7 +57,7 @@ sm_nv_flare_throw_distance 500.0
 | `sm_nv_doubletap` | `0.30` | Double-tap window in seconds, minimum `0.01`. |
 | `sm_nv_flare_enabled` | `1` | Flare switch. Setting it to `0` removes active flares immediately. |
 | `sm_nv_flare_recharge` | `600.0` | Seconds per new refill cycle. A refill already scheduled keeps its deadline. |
-| `sm_nv_flare_duration` | `60.0` | Lifetime in seconds for new flares. |
+| `sm_nv_flare_duration` | `120.0` | Lifetime in seconds for new flares. |
 | `sm_nv_flare_carry_distance` | `300.0` | Light radius of new carried flares in lighting mode. |
 | `sm_nv_flare_throw_distance` | `500.0` | Light radius of new thrown flares in lighting mode. |
 
