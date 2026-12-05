@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
-$sourceFile = Join-Path $projectRoot 'scripting/l4d2_nightvision.sp'
+$sourceFile = Join-Path $projectRoot 'scripting/l4d2_flare.sp'
 
 function Build-Plugin($compilerPath, $versionPattern, $target) {
     $compiler = Get-Item -LiteralPath $compilerPath
@@ -25,7 +25,7 @@ function Build-Plugin($compilerPath, $versionPattern, $target) {
     }
 
     $outputDir = Join-Path $projectRoot "dist/$target"
-    $outputFile = Join-Path $outputDir 'l4d2_nightvision.smx'
+    $outputFile = Join-Path $outputDir 'l4d2_flare.smx'
     New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
     Write-Host "Building $target with SourcePawn $version"
 

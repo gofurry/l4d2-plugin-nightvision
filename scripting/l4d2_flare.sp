@@ -46,25 +46,25 @@
 
 public Plugin myinfo =
 {
-    name = "L4D2 Night Vision",
+    name = "L4D2 Signal Flare",
     author = "Faolan Grey",
-    description = "Personal night vision and shared flares with optional auras",
+    description = "Personal night vision and tactical signal flares with lighting, healing, speed and damage reduction auras.",
     version = "1.0.0",
-    url = "https://github.com/gofurry/l4d2-plugin-nightvision"
+    url = "https://github.com/gofurry/l4d2-plugin-signal-flare"
 };
 
-ConVar g_Enabled;
-ConVar g_Distance;
+ConVar g_PluginEnabled;
+ConVar g_NightVisionDistance;
 ConVar g_DoubleTap;
-ConVar g_FlareEnabled;
+ConVar g_FlareItemsEnabled;
 ConVar g_FlareRecharge;
 ConVar g_FlareDuration;
 ConVar g_CarryDistance;
 ConVar g_ThrowDistance;
 ConVar g_PillsDecay;
 
-int g_LightRef[MAXPLAYERS + 1];
-int g_PersonalLevel[MAXPLAYERS + 1]; // Zero uses the server default.
+int g_NightVisionLightRef[MAXPLAYERS + 1];
+int g_NightVisionLevel[MAXPLAYERS + 1]; // Zero uses the server default.
 bool g_MenuOpen[MAXPLAYERS + 1];
 bool g_ShiftDown[MAXPLAYERS + 1];
 float g_LastShiftPress[MAXPLAYERS + 1];
@@ -154,7 +154,7 @@ public APLRes AskPluginLoad2(Handle myself, bool late, char[] error, int errorLe
 {
     if (GetEngineVersion() != Engine_Left4Dead2)
     {
-        strcopy(error, errorLength, "L4D2 Night Vision only supports Left 4 Dead 2.");
+        strcopy(error, errorLength, "L4D2 Signal Flare only supports Left 4 Dead 2.");
         return APLRes_SilentFailure;
     }
 
@@ -168,7 +168,7 @@ public void OnPluginStart()
     g_FlareSupply = new StringMap();
     for (int client = 1; client <= MaxClients; client++)
     {
-        g_LightRef[client] = INVALID_ENT_REFERENCE;
+        g_NightVisionLightRef[client] = INVALID_ENT_REFERENCE;
         g_LastShiftPress[client] = NO_SHIFT_PRESS;
         if (IsClientInGame(client))
         {
@@ -180,25 +180,25 @@ public void OnPluginStart()
         }
     }
 
-    g_Enabled = CreateConVar("sm_nv_enabled", "1", "Enable the night vision menu, personal lights and flares.",
+    g_PluginEnabled = CreateConVar("sm_flare_enabled", "1", "Enable the signal flare menu, personal night vision and signal flares.",
         0, true, 0.0, true, 1.0);
-    g_Distance = CreateConVar("sm_nv_distance", "500.0", "Default night vision light distance.",
+    g_NightVisionDistance = CreateConVar("sm_flare_nightvision_distance", "500.0", "Default night vision light distance.",
         0, true, DISTANCE_STEP, true, MAX_DISTANCE);
-    g_DoubleTap = CreateConVar("sm_nv_doubletap", "0.30", "Double-tap window in seconds.",
+    g_DoubleTap = CreateConVar("sm_flare_doubletap", "0.30", "Double-tap window in seconds.",
         0, true, 0.01);
-    g_FlareEnabled = CreateConVar("sm_nv_flare_enabled", "1", "Enable carried and thrown flares.",
+    g_FlareItemsEnabled = CreateConVar("sm_flare_items_enabled", "1", "Enable carried and thrown signal flares.",
         0, true, 0.0, true, 1.0);
-    g_FlareRecharge = CreateConVar("sm_nv_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
+    g_FlareRecharge = CreateConVar("sm_flare_recharge", "600.0", "Seconds per flare resupply cycle.",
         0, true, 1.0);
-    g_FlareDuration = CreateConVar("sm_nv_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
+    g_FlareDuration = CreateConVar("sm_flare_duration", "120.0", "Lifetime of each new flare in seconds.",
         0, true, 1.0);
-    g_CarryDistance = CreateConVar("sm_nv_flare_carry_distance", "300.0", "Light radius of new carried flares.",
+    g_CarryDistance = CreateConVar("sm_flare_carry_distance", "300.0", "Light radius of new carried flares.",
         0, true, 1.0);
-    g_ThrowDistance = CreateConVar("sm_nv_flare_throw_distance", "500.0", "Light radius of new thrown flares.",
+    g_ThrowDistance = CreateConVar("sm_flare_throw_distance", "500.0", "Light radius of new thrown flares.",
         0, true, 1.0);
-    g_Enabled.AddChangeHook(OnEnabledChanged);
-    g_Distance.AddChangeHook(OnDistanceChanged);
-    g_FlareEnabled.AddChangeHook(OnFlareEnabledChanged);
+    g_PluginEnabled.AddChangeHook(OnPluginEnabledChanged);
+    g_NightVisionDistance.AddChangeHook(OnNightVisionDistanceChanged);
+    g_FlareItemsEnabled.AddChangeHook(OnFlareItemsEnabledChanged);
     g_FlareRecharge.AddChangeHook(OnFlareRechargeChanged);
     g_PillsDecay = FindConVar("pain_pills_decay_rate");
     ConVar gameMode = FindConVar("mp_gamemode");
@@ -206,10 +206,10 @@ public void OnPluginStart()
     gameMode.GetString(mode, sizeof(mode));
     g_AuraGameMode = IsAuraGameMode(mode);
     gameMode.AddChangeHook(OnAuraGameModeChanged);
-    AutoExecConfig(true, "l4d2_nightvision");
+    AutoExecConfig(true, "l4d2_flare");
 
-    RegConsoleCmd("sm_nv", Command_NightVision, "Open or close the night vision menu.");
-    RegConsoleCmd("sm_nvpreview", Command_FlarePreview, "Show or hide your own carried flare model.");
+    RegConsoleCmd("sm_flare", Command_FlareMenu, "Open or close the signal flare menu.");
+    RegConsoleCmd("sm_flare_preview", Command_FlarePreview, "Toggle your own carried signal flare model.");
 
     HookEvent("player_death", Event_PlayerDeath);
     HookEvent("player_incapacitated", Event_AuraIneligible);
@@ -258,16 +258,16 @@ public void OnClientPutInServer(int client)
 public void OnClientDisconnect(int client)
 {
     ClearPlayerEffects(client);
-    g_PersonalLevel[client] = 0;
+    g_NightVisionLevel[client] = 0;
     g_ShiftDown[client] = false;
     g_NextMenuToggle[client] = 0.0;
 }
 
 // Menu and input
 
-public Action Command_NightVision(int client, int args)
+public Action Command_FlareMenu(int client, int args)
 {
-    ToggleNightVisionMenu(client);
+    ToggleFlareMenu(client);
     return Plugin_Handled;
 }
 
@@ -275,7 +275,7 @@ public Action Command_FlarePreview(int client, int args)
 {
     if (ToggleFlarePreview(client) && g_MenuOpen[client] && GetClientMenu(client) == MenuSource_RawPanel)
     {
-        ShowNightVisionMenu(client);
+        ShowFlareMenu(client);
     }
     return Plugin_Handled;
 }
@@ -290,21 +290,21 @@ bool ToggleFlarePreview(int client)
     return true;
 }
 
-void ToggleNightVisionMenu(int client)
+void ToggleFlareMenu(int client)
 {
     float now = GetGameTime();
-    if (!CanToggle(client) || now < g_NextMenuToggle[client])
+    if (!CanUseFlareMenu(client) || now < g_NextMenuToggle[client])
     {
         return;
     }
 
     if (g_MenuOpen[client])
     {
-        CloseNightVisionMenu(client);
+        CloseFlareMenu(client);
     }
     else if (GetClientMenu(client) == MenuSource_None)
     {
-        ShowNightVisionMenu(client);
+        ShowFlareMenu(client);
         if (!g_MenuOpen[client])
         {
             return;
@@ -319,7 +319,7 @@ void ToggleNightVisionMenu(int client)
     g_NextMenuToggle[client] = now + INPUT_COOLDOWN;
 }
 
-void CloseNightVisionMenu(int client)
+void CloseFlareMenu(int client)
 {
     if (!g_MenuOpen[client])
     {
@@ -329,11 +329,11 @@ void CloseNightVisionMenu(int client)
     if (IsClientInGame(client) && GetClientMenu(client) == MenuSource_RawPanel)
     {
         CancelClientMenu(client);
-        HideNightVisionPanel(client);
+        HideFlarePanel(client);
     }
 }
 
-void HideNightVisionPanel(int client)
+void HideFlarePanel(int client)
 {
     // SourceMod cancels the server-side panel without clearing the client's HUD.
     Handle message = StartMessageOne("ShowMenu", client, USERMSG_RELIABLE | USERMSG_BLOCKHOOKS);
@@ -348,29 +348,29 @@ void HideNightVisionPanel(int client)
     }
 }
 
-void ShowNightVisionMenu(int client)
+void ShowFlareMenu(int client)
 {
     float now = GetTickedTime();
     FlareSupply supply;
     char supplyKey[12];
     ReadFlareSupply(client, supplyKey, supply, now);
-    float distance = GetLightDistance(client);
-    bool active = EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE;
-    bool canThrow = g_FlareEnabled.BoolValue && supply.count > 0;
+    float distance = GetNightVisionDistance(client);
+    bool active = EntRefToEntIndex(g_NightVisionLightRef[client]) != INVALID_ENT_REFERENCE;
+    bool canThrow = g_FlareItemsEnabled.BoolValue && supply.count > 0;
     int carriedIndex = EntRefToEntIndex(g_CarriedRef[client]) > MaxClients
         ? g_Flares.FindValue(g_CarriedRef[client]) : -1;
     bool carrying = carriedIndex != -1;
     FlareMode mode = g_AuraGameMode ? supply.mode : Flare_Light;
     Panel panel = new Panel();
-    panel.SetTitle("夜视仪");
+    panel.SetTitle("信号棒");
     char line[80];
-    Format(line, sizeof(line), "照明范围：%.1f", distance);
+    Format(line, sizeof(line), "夜视范围：%.1f", distance);
     panel.DrawText(line);
-    Format(line, sizeof(line), "照明弹储备：%d/%d", supply.count, FLARE_STOCK_MAX);
+    Format(line, sizeof(line), "信号棒储备：%d/%d", supply.count, FLARE_STOCK_MAX);
     panel.DrawText(line);
-    if (!g_FlareEnabled.BoolValue)
+    if (!g_FlareItemsEnabled.BoolValue)
     {
-        panel.DrawText("照明弹功能已关闭");
+        panel.DrawText("信号棒功能已关闭");
     }
     else if (supply.count == FLARE_STOCK_MAX)
     {
@@ -385,32 +385,32 @@ void ShowNightVisionMenu(int client)
 
     panel.DrawText(" ");
     panel.DrawItem(active ? "关闭夜视仪" : "开启夜视仪");
-    panel.DrawItem("增大照明范围", distance < MAX_DISTANCE ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    panel.DrawItem("减小照明范围", distance > DISTANCE_STEP ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    panel.DrawItem("恢复默认范围", g_PersonalLevel[client] != 0 ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    strcopy(line, sizeof(line), "携带照明弹");
+    panel.DrawItem("增大夜视范围", distance < MAX_DISTANCE ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    panel.DrawItem("减小夜视范围", distance > DISTANCE_STEP ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    panel.DrawItem("恢复默认范围", g_NightVisionLevel[client] != 0 ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    strcopy(line, sizeof(line), "携带信号棒");
     if (carrying)
     {
         Flare flare;
         g_Flares.GetArray(carriedIndex, flare, sizeof(Flare));
-        Format(line, sizeof(line), "携带照明弹（携带中：%s）", g_FlareModeNames[flare.mode]);
+        Format(line, sizeof(line), "携带信号棒（携带中：%s）", g_FlareModeNames[flare.mode]);
     }
     panel.DrawItem(line, canThrow && !carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    panel.DrawItem("发射照明弹", canThrow ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    Format(line, sizeof(line), "照明弹颜色：%s", g_PaletteNames[GetFlareColor(mode, supply.color)]);
+    panel.DrawItem("投掷信号棒", canThrow ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    Format(line, sizeof(line), "信号棒颜色：%s", g_PaletteNames[GetFlareColor(mode, supply.color)]);
     panel.DrawItem(line, mode == Flare_Light ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    Format(line, sizeof(line), "照明弹模式：%s", g_FlareModeNames[mode]);
+    Format(line, sizeof(line), "信号棒模式：%s", g_FlareModeNames[mode]);
     panel.DrawItem(line, g_AuraGameMode ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawText(" ");
     panel.CurrentKey = 9;
-    Format(line, sizeof(line), "自身照明棒：%s",
+    Format(line, sizeof(line), "自身信号棒：%s",
         !carrying ? "未携带" : (g_ShowCarriedFlare[client] ? "可见" : "不可见"));
     panel.DrawItem(line, carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
-    g_MenuOpen[client] = panel.Send(client, HandleNightVisionMenu, 20);
+    g_MenuOpen[client] = panel.Send(client, HandleFlareMenu, 20);
     delete panel;
 }
 
-public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int key)
+public int HandleFlareMenu(Menu menu, MenuAction action, int client, int key)
 {
     if (action == MenuAction_Select || action == MenuAction_Cancel)
     {
@@ -420,23 +420,23 @@ public int HandleNightVisionMenu(Menu menu, MenuAction action, int client, int k
     {
         return 0;
     }
-    if (!CanToggle(client))
+    if (!CanUseFlareMenu(client))
     {
-        HideNightVisionPanel(client);
+        HideFlarePanel(client);
         return 0;
     }
 
     switch (key)
     {
         case 1: ToggleNightVision(client);
-        case 2, 3, 4: ChangePersonalRange(client, key);
+        case 2, 3, 4: ChangeNightVisionRange(client, key);
         case 5, 6: UseFlare(client, key == 5);
         case 7: CycleFlareColor(client);
         case 8: CycleFlareMode(client);
         case 9: ToggleFlarePreview(client);
     }
 
-    ShowNightVisionMenu(client);
+    ShowFlareMenu(client);
     return 0;
 }
 
@@ -446,7 +446,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     bool shiftDown = (buttons & IN_SPEED) != 0;
     bool pressed = shiftDown && !g_ShiftDown[client];
     g_ShiftDown[client] = shiftDown;
-    if (!pressed || !CanToggle(client))
+    if (!pressed || !CanUseFlareMenu(client))
     {
         return Plugin_Continue;
     }
@@ -460,7 +460,7 @@ public Action OnPlayerRunCmd(int client, int &buttons, int &impulse, float vel[3
     if (g_LastShiftPress[client] != NO_SHIFT_PRESS && now - g_LastShiftPress[client] <= g_DoubleTap.FloatValue)
     {
         g_LastShiftPress[client] = NO_SHIFT_PRESS;
-        ToggleNightVisionMenu(client);
+        ToggleFlareMenu(client);
     }
     else
     {
@@ -475,40 +475,40 @@ bool IsHuman(int client)
     return client > 0 && IsClientInGame(client) && !IsFakeClient(client);
 }
 
-bool CanToggle(int client)
+bool CanUseFlareMenu(int client)
 {
-    return g_MapActive && g_RoundActive && g_Enabled.BoolValue && IsHuman(client)
+    return g_MapActive && g_RoundActive && g_PluginEnabled.BoolValue && IsHuman(client)
         && GetClientTeam(client) == SURVIVOR_TEAM && IsPlayerAlive(client);
 }
 
 void ToggleNightVision(int client)
 {
-    if (EntRefToEntIndex(g_LightRef[client]) != INVALID_ENT_REFERENCE)
+    if (EntRefToEntIndex(g_NightVisionLightRef[client]) != INVALID_ENT_REFERENCE)
     {
-        ClearClientLight(client);
+        ClearNightVisionLight(client);
     }
     else
     {
-        CreateLight(client);
+        CreateNightVisionLight(client);
     }
 }
 
-void ChangePersonalRange(int client, int key)
+void ChangeNightVisionRange(int client, int key)
 {
-    float distance = GetLightDistance(client);
+    float distance = GetNightVisionDistance(client);
     if (key == 4)
     {
-        g_PersonalLevel[client] = 0;
+        g_NightVisionLevel[client] = 0;
     }
     else if (key == 2 && distance < MAX_DISTANCE)
     {
-        g_PersonalLevel[client] = RoundToFloor(distance / DISTANCE_STEP) + 1;
+        g_NightVisionLevel[client] = RoundToFloor(distance / DISTANCE_STEP) + 1;
     }
     else if (key == 3 && distance > DISTANCE_STEP)
     {
-        g_PersonalLevel[client] = RoundToCeil(distance / DISTANCE_STEP) - 1;
+        g_NightVisionLevel[client] = RoundToCeil(distance / DISTANCE_STEP) - 1;
     }
-    ApplyLightDistance(client);
+    ApplyNightVisionDistance(client);
 }
 
 public void Event_PlayerDeath(Event event, const char[] name, bool dontBroadcast)
@@ -557,7 +557,7 @@ public void Event_RoundEnd(Event event, const char[] name, bool dontBroadcast)
     ClearRoundEffects();
 }
 
-public void OnEnabledChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+public void OnPluginEnabledChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
     if (!convar.BoolValue)
     {
@@ -565,33 +565,33 @@ public void OnEnabledChanged(ConVar convar, const char[] oldValue, const char[] 
     }
 }
 
-public void OnDistanceChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+public void OnNightVisionDistanceChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
     for (int client = 1; client <= MaxClients; client++)
     {
-        if (g_PersonalLevel[client] == 0)
+        if (g_NightVisionLevel[client] == 0)
         {
-            ApplyLightDistance(client);
+            ApplyNightVisionDistance(client);
         }
     }
 }
 
-float GetLightDistance(int client)
+float GetNightVisionDistance(int client)
 {
-    return g_PersonalLevel[client] == 0 ? g_Distance.FloatValue : g_PersonalLevel[client] * DISTANCE_STEP;
+    return g_NightVisionLevel[client] == 0 ? g_NightVisionDistance.FloatValue : g_NightVisionLevel[client] * DISTANCE_STEP;
 }
 
-void ApplyLightDistance(int client)
+void ApplyNightVisionDistance(int client)
 {
-    int entity = EntRefToEntIndex(g_LightRef[client]);
+    int entity = EntRefToEntIndex(g_NightVisionLightRef[client]);
     if (entity != INVALID_ENT_REFERENCE)
     {
-        SetVariantFloat(GetLightDistance(client));
+        SetVariantFloat(GetNightVisionDistance(client));
         AcceptEntityInput(entity, "distance");
     }
 }
 
-void CreateLight(int client)
+void CreateNightVisionLight(int client)
 {
     int entity = CreateEntityByName("light_dynamic");
     if (entity == -1)
@@ -600,7 +600,7 @@ void CreateLight(int client)
     }
 
     char distance[16];
-    FloatToString(GetLightDistance(client), distance, sizeof(distance));
+    FloatToString(GetNightVisionDistance(client), distance, sizeof(distance));
     DispatchKeyValue(entity, "_light", "255 255 255 255");
     DispatchKeyValue(entity, "brightness", "1");
     DispatchKeyValue(entity, "style", "0");
@@ -616,19 +616,19 @@ void CreateLight(int client)
     GetClientEyePosition(client, origin);
     TeleportEntity(entity, origin, NULL_VECTOR, NULL_VECTOR);
     SetVariantString("!activator");
-    if (!AcceptEntityInput(entity, "SetParent", client, entity) || !SDKHookEx(entity, SDKHook_SetTransmit, OnLightTransmit))
+    if (!AcceptEntityInput(entity, "SetParent", client, entity) || !SDKHookEx(entity, SDKHook_SetTransmit, OnNightVisionTransmit))
     {
         RemoveEntity(entity);
         return;
     }
 
-    g_LightRef[client] = EntIndexToEntRef(entity);
+    g_NightVisionLightRef[client] = EntIndexToEntRef(entity);
     AcceptEntityInput(entity, "TurnOn");
 }
 
-public Action OnLightTransmit(int entity, int client)
+public Action OnNightVisionTransmit(int entity, int client)
 {
-    return g_LightRef[client] == EntIndexToEntRef(entity) ? Plugin_Continue : Plugin_Handled;
+    return g_NightVisionLightRef[client] == EntIndexToEntRef(entity) ? Plugin_Continue : Plugin_Handled;
 }
 
 void ClearPlayerEffectsByUserId(int userid)
@@ -640,10 +640,10 @@ void ClearPlayerEffectsByUserId(int userid)
     }
 }
 
-void ClearClientLight(int client)
+void ClearNightVisionLight(int client)
 {
-    int entity = EntRefToEntIndex(g_LightRef[client]);
-    g_LightRef[client] = INVALID_ENT_REFERENCE;
+    int entity = EntRefToEntIndex(g_NightVisionLightRef[client]);
+    g_NightVisionLightRef[client] = INVALID_ENT_REFERENCE;
     g_LastShiftPress[client] = NO_SHIFT_PRESS;
     if (entity != INVALID_ENT_REFERENCE)
     {
@@ -653,8 +653,8 @@ void ClearClientLight(int client)
 
 void ClearPlayerEffects(int client)
 {
-    CloseNightVisionMenu(client);
-    ClearClientLight(client);
+    CloseFlareMenu(client);
+    ClearNightVisionLight(client);
     ClearFlare(g_CarriedRef[client]);
     ResetAuraTarget(client);
 }
@@ -663,9 +663,9 @@ void ClearRoundEffects()
 {
     for (int client = 1; client <= MaxClients; client++)
     {
-        CloseNightVisionMenu(client);
-        ClearClientLight(client);
-        g_PersonalLevel[client] = 0;
+        CloseFlareMenu(client);
+        ClearNightVisionLight(client);
+        g_NightVisionLevel[client] = 0;
     }
     ClearAllFlares();
 }
@@ -711,7 +711,7 @@ public void OnFlareRechargeChanged(ConVar convar, const char[] oldValue, const c
     delete keys;
 }
 
-public void OnFlareEnabledChanged(ConVar convar, const char[] oldValue, const char[] newValue)
+public void OnFlareItemsEnabledChanged(ConVar convar, const char[] oldValue, const char[] newValue)
 {
     if (!convar.BoolValue)
     {
@@ -724,7 +724,7 @@ void UseFlare(int client, bool carry)
     FlareSupply supply;
     char key[12];
     ReadFlareSupply(client, key, supply, GetTickedTime());
-    if (!g_FlareEnabled.BoolValue || supply.count == 0
+    if (!g_FlareItemsEnabled.BoolValue || supply.count == 0
         || (carry && EntRefToEntIndex(g_CarriedRef[client]) > MaxClients))
     {
         return;
