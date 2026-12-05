@@ -403,8 +403,9 @@ void ShowNightVisionMenu(int client)
     panel.DrawItem(line, g_AuraGameMode ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     panel.DrawText(" ");
     panel.CurrentKey = 9;
-    panel.DrawItem(carrying && g_ShowCarriedFlare[client] ? "隐藏自己的照明棒" : "显示自己的照明棒",
-        carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
+    Format(line, sizeof(line), "自身照明棒：%s",
+        !carrying ? "未携带" : (g_ShowCarriedFlare[client] ? "可见" : "不可见"));
+    panel.DrawItem(line, carrying ? ITEMDRAW_DEFAULT : ITEMDRAW_DISABLED);
     g_MenuOpen[client] = panel.Send(client, HandleNightVisionMenu, 20);
     delete panel;
 }
