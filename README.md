@@ -1,12 +1,11 @@
-# L4D2 Signal Flare
-
 **English** · [简体中文](README.zh-CN.md)
 
 A tactical signal flare plugin for Left 4 Dead 2 with shared lighting, healing, speed boosts, damage reduction, and personal night vision.
 
 ## Controls
 
-Double-tap **Shift** or type `!flare` to open or close the menu.
+- Double-tap **Shift** or type `!flare` in chat to open or close the menu.
+- Type `!flare_preview` in chat to show or hide your carried flare model in your own view, just like pressing **9**.
 
 | Key | Action |
 | --- | --- |
