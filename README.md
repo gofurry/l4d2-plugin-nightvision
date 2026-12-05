@@ -22,6 +22,8 @@ You start with two signal flares. Carrying or throwing uses one after successful
 
 Signal flares last 120 seconds by default. Lighting mode uses stock smoke and sparks, a colored glow at the tip, and shared light. A carried flare clears on death or Idle. A thrown flare uses native VPhysics and keeps burning after landing or if the thrower leaves. Round end, map change and disabling flares remove both kinds. Personal night vision stays active while incapacitated and must be switched back on after death, Idle or round end. Its range resets at round end, on disconnect or when the main switch is turned off.
 
+In all four modes, a thrown flare is removed early after 10 seconds of consecutive one-second checks with no living human Survivor within 1,800 units in 3D. Incapacitated humans count, and bots do not. Early removal leaves stock and refill progress unchanged. The plugin silently rejects new lights and flares when creating them would leave fewer than 32 free edicts.
+
 In Coop and Realism, auras affect living human and bot Survivors who are neither incapacitated nor hanging from a ledge. The range is a horizontal radius of 450 units and a maximum vertical difference of 128 units, including through walls. Thrown flares grant the nearby effect in flight and on the ground. Aura carriers receive only their own carrier effect. Nearby effects of different types can coexist, with one effect per type.
 
 | Mode | Nearby Survivor | Carrier |

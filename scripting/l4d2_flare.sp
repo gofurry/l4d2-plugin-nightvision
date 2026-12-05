@@ -31,6 +31,10 @@
 #define FLARE_SPEED 720.0
 #define FLARE_LIFT 160.0
 #define SOLID_BSP 1
+#define EDICT_RESERVE 32
+#define FLARE_LIFECYCLE_INTERVAL 1.0
+#define FLARE_DESPAWN_DISTANCE_SQUARED 3240000.0 // 1800 units squared.
+#define FLARE_DESPAWN_DELAY 10.0
 #define AURA_UPDATE_INTERVAL 0.25
 #define AURA_RADIUS 450.0
 #define AURA_HEIGHT 128.0
@@ -111,9 +115,11 @@ enum struct Flare
     Handle expiry;
     FlareMode mode;
     int color;
+    float awaySince;
 }
 
 ArrayList g_Flares;
+Handle g_FlareLifecycleTimer;
 bool g_FlareModelsReady;
 bool g_FlarePhysicsModelReady;
 bool g_FlareParticleReady;
@@ -145,6 +151,8 @@ enum struct AuraMovement
 
 bool g_AuraGameMode;
 Handle g_AuraTimer;
+bool g_AuraRefreshQueued;
+int g_AuraRefreshGeneration;
 AuraRole g_HealRole[MAXPLAYERS + 1];
 float g_NextAuraHeal[MAXPLAYERS + 1];
 AuraMovement g_AuraMovement[MAXPLAYERS + 1];
@@ -593,37 +601,45 @@ void ApplyNightVisionDistance(int client)
 
 void CreateNightVisionLight(int client)
 {
+    if (!HasEdictCapacity(1))
+    {
+        return;
+    }
+
+    int clientRef = EntIndexToEntRef(client);
+    float origin[3];
+    GetClientEyePosition(client, origin);
+    char distance[16];
+    FloatToString(GetNightVisionDistance(client), distance, sizeof(distance));
+
     int entity = CreateEntityByName("light_dynamic");
     if (entity == -1)
     {
         return;
     }
 
-    char distance[16];
-    FloatToString(GetNightVisionDistance(client), distance, sizeof(distance));
+    int ref = EntIndexToEntRef(entity);
     DispatchKeyValue(entity, "_light", "255 255 255 255");
     DispatchKeyValue(entity, "brightness", "1");
     DispatchKeyValue(entity, "style", "0");
     DispatchKeyValue(entity, "distance", distance);
-    if (!DispatchSpawn(entity))
+    if (!SpawnAndActivate(ref))
     {
-        RemoveEntity(entity);
-        return;
-    }
-    ActivateEntity(entity);
-
-    float origin[3];
-    GetClientEyePosition(client, origin);
-    TeleportEntity(entity, origin, NULL_VECTOR, NULL_VECTOR);
-    SetVariantString("!activator");
-    if (!AcceptEntityInput(entity, "SetParent", client, entity) || !SDKHookEx(entity, SDKHook_SetTransmit, OnNightVisionTransmit))
-    {
-        RemoveEntity(entity);
+        RemoveFlarePart(ref);
         return;
     }
 
-    g_NightVisionLightRef[client] = EntIndexToEntRef(entity);
-    AcceptEntityInput(entity, "TurnOn");
+    TeleportEntity(ref, origin, NULL_VECTOR, NULL_VECTOR);
+    if (!ParentFlarePart(ref, clientRef)
+        || !SDKHookEx(EntRefToEntIndex(ref), SDKHook_SetTransmit, OnNightVisionTransmit)
+        || !AcceptEntityInput(ref, "TurnOn") || !HasFlarePart(ref)
+        || EntRefToEntIndex(clientRef) != client || !CanUseFlareMenu(client))
+    {
+        RemoveFlarePart(ref);
+        return;
+    }
+
+    g_NightVisionLightRef[client] = ref;
 }
 
 public Action OnNightVisionTransmit(int entity, int client)
@@ -742,6 +758,10 @@ void UseFlare(int client, bool carry)
     }
     supply.count--;
     g_FlareSupply.SetArray(key, supply, sizeof(FlareSupply));
+    if (mode != Flare_Light)
+    {
+        RefreshFlareAuras();
+    }
 }
 
 void CycleFlareColor(int client)
@@ -802,12 +822,13 @@ void PrecacheFlareAssets()
 
 bool CreateFlare(int client, bool carry, FlareMode mode, int color)
 {
-    if (!g_FlareModelsReady)
+    if (!g_FlareModelsReady || !HasEdictCapacity(carry ? 4 : 5))
     {
         return false;
     }
 
     Flare flare;
+    int clientRef = EntIndexToEntRef(client);
     flare.mode = mode;
     flare.color = color;
     float origin[3], velocity[3], angles[3];
@@ -820,7 +841,6 @@ bool CreateFlare(int client, bool carry, FlareMode mode, int color)
         return false;
     }
 
-    int carrier = 0;
     if (!carry)
     {
         flare.rootRef = CreateFlarePhysicsCarrier(origin, angles);
@@ -828,9 +848,8 @@ bool CreateFlare(int client, bool carry, FlareMode mode, int color)
         {
             return false;
         }
-        carrier = EntRefToEntIndex(flare.rootRef);
     }
-    int modelRef = CreateFlareModel(carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL, origin, carrier);
+    int modelRef = CreateFlareModel(carry ? CARRIED_FLARE_MODEL : THROWN_FLARE_MODEL, origin, flare.rootRef);
     if (carry)
     {
         flare.rootRef = modelRef;
@@ -844,34 +863,28 @@ bool CreateFlare(int client, bool carry, FlareMode mode, int color)
         RemoveFlareParts(flare);
         return false;
     }
-    int model = EntRefToEntIndex(modelRef);
-    if (carry && !AttachCarriedFlare(model, client))
+    if (carry && !AttachCarriedFlare(modelRef, clientRef))
     {
         RemoveFlareParts(flare);
         return false;
     }
-    GetEntPropVector(model, Prop_Data, "m_vecAbsOrigin", origin);
+    GetEntPropVector(modelRef, Prop_Data, "m_vecAbsOrigin", origin);
     float tip[3];
     tip = carry ? g_CarriedFlareTip : g_ThrownFlareTip;
     float radius = mode == Flare_Light
         ? (carry ? g_CarryDistance.FloatValue : g_ThrowDistance.FloatValue) : AURA_LIGHT_RADIUS;
-    flare.lightRef = CreateFlareLight(model, origin, tip, flare.color, radius);
-    flare.spriteRef = CreateFlareSprite(model, origin, tip, flare.color);
+    flare.lightRef = CreateFlareLight(modelRef, origin, tip, flare.color, radius);
+    flare.spriteRef = CreateFlareSprite(modelRef, origin, tip, flare.color);
     if (mode != Flare_Light)
     {
-        flare.particleRef = CreateAuraSmoke(model, origin, tip, flare.color);
+        flare.particleRef = CreateAuraSmoke(modelRef, origin, tip, flare.color);
     }
     else if (g_FlareParticleReady)
     {
-        flare.particleRef = CreateFlareParticle(model, origin, tip);
+        flare.particleRef = CreateFlareParticle(modelRef, origin, tip);
     }
-    if (flare.lightRef == 0 || flare.spriteRef == 0
-        || ((mode != Flare_Light || g_FlareParticleReady) && flare.particleRef == 0))
-    {
-        RemoveFlareParts(flare);
-        return false;
-    }
-    if (carry && !SetCarriedFlareVisibility(client, flare))
+    if (!HasRequiredFlareParts(flare) || (carry && !SetCarriedFlareVisibility(clientRef, flare))
+        || EntRefToEntIndex(clientRef) != client || !CanUseFlareMenu(client) || !g_FlareItemsEnabled.BoolValue)
     {
         RemoveFlareParts(flare);
         return false;
@@ -883,77 +896,131 @@ bool CreateFlare(int client, bool carry, FlareMode mode, int color)
         RemoveFlareParts(flare);
         return false;
     }
+    if (g_FlareLifecycleTimer == null)
+    {
+        g_FlareLifecycleTimer = CreateTimer(FLARE_LIFECYCLE_INTERVAL, Timer_FlareLifecycle, _, TIMER_REPEAT);
+        if (g_FlareLifecycleTimer == null)
+        {
+            delete flare.expiry;
+            RemoveFlareParts(flare);
+            return false;
+        }
+    }
     if (carry)
     {
         flare.carrier = client;
         g_ShowCarriedFlare[client] = false;
         g_CarriedRef[client] = flare.rootRef;
     }
-    else
-    {
-        StartThrownFlare(carrier, velocity);
-    }
+    // Track the flare and its expiry before invoking the engine's launch inputs.
     g_Flares.PushArray(flare, sizeof(Flare));
-    if (mode != Flare_Light)
+    if (!carry && (!StartThrownFlare(flare.rootRef, velocity) || !HasRequiredFlareParts(flare)
+        || EntRefToEntIndex(clientRef) != client))
     {
-        RefreshFlareAuras();
+        ClearFlare(flare.rootRef);
+        return false;
     }
     return true;
 }
 
-int CreateFlareModel(const char[] path, const float origin[3], int carrier)
+bool HasEdictCapacity(int requested)
+{
+    return GetMaxEntities() - GetEntityCount() >= EDICT_RESERVE + requested;
+}
+
+bool HasFlarePart(int ref)
+{
+    return EntRefToEntIndex(ref) > MaxClients;
+}
+
+bool HasRequiredFlareParts(const Flare flare)
+{
+    return HasFlarePart(flare.rootRef) && (flare.modelRef == 0 || HasFlarePart(flare.modelRef))
+        && HasFlarePart(flare.lightRef) && HasFlarePart(flare.spriteRef)
+        && ((flare.mode == Flare_Light && !g_FlareParticleReady) || HasFlarePart(flare.particleRef));
+}
+
+int CreateFlareModel(const char[] path, const float origin[3], int carrierRef)
 {
     int entity = CreateEntityByName("prop_dynamic_override");
     if (entity == -1)
     {
         return 0;
     }
+    int ref = EntIndexToEntRef(entity);
     DispatchKeyValue(entity, "model", path);
     DispatchKeyValue(entity, "solid", "0");
-    int ref = SpawnFlarePart(entity, origin, carrier);
-    if (ref != 0 && carrier != 0)
+    if (!SpawnFlarePart(ref, origin, carrierRef))
     {
-        // The flashlight's +Y axis follows the can's +Z axis. Center the mesh on the can.
-        TeleportEntity(entity, {0.0, 1.5, 0.0}, {0.0, 0.0, 90.0}, NULL_VECTOR);
-    }
-    return ref;
-}
-
-bool ParentFlarePart(int entity, int parent)
-{
-    SetVariantString("!activator");
-    return AcceptEntityInput(entity, "SetParent", parent, entity);
-}
-
-int SpawnFlarePart(int entity, const float origin[3], int parent = 0, const float tip[3] = NULL_VECTOR)
-{
-    int ref = EntIndexToEntRef(entity);
-    DispatchKeyValueVector(entity, "origin", origin);
-    if (!DispatchSpawn(entity))
-    {
-        RemoveFlarePart(ref);
         return 0;
     }
-    ActivateEntity(entity);
-    if (parent != 0)
+    if (carrierRef != 0)
     {
-        if (!ParentFlarePart(entity, parent))
+        // The flashlight's +Y axis follows the can's +Z axis. Center the mesh on the can.
+        TeleportEntity(ref, {0.0, 1.5, 0.0}, {0.0, 0.0, 90.0}, NULL_VECTOR);
+        if (!HasFlarePart(ref) || !HasFlarePart(carrierRef))
         {
             RemoveFlarePart(ref);
             return 0;
         }
-        TeleportEntity(entity, tip, NULL_VECTOR, NULL_VECTOR);
     }
     return ref;
 }
 
-int CreateFlareLight(int parent, const float origin[3], const float tip[3], int color, float radius)
+bool ParentFlarePart(int ref, int parentRef)
+{
+    if (!HasFlarePart(ref) || EntRefToEntIndex(parentRef) <= 0)
+    {
+        return false;
+    }
+    SetVariantString("!activator");
+    return AcceptEntityInput(ref, "SetParent", parentRef, ref)
+        && HasFlarePart(ref) && EntRefToEntIndex(parentRef) > 0;
+}
+
+bool SpawnAndActivate(int ref)
+{
+    if (!HasFlarePart(ref) || !DispatchSpawn(ref) || !HasFlarePart(ref))
+    {
+        return false;
+    }
+    ActivateEntity(ref);
+    return HasFlarePart(ref);
+}
+
+bool SpawnFlarePart(int ref, const float origin[3], int parentRef = 0, const float tip[3] = NULL_VECTOR)
+{
+    DispatchKeyValueVector(ref, "origin", origin);
+    if (!SpawnAndActivate(ref))
+    {
+        RemoveFlarePart(ref);
+        return false;
+    }
+    if (parentRef != 0)
+    {
+        if (!ParentFlarePart(ref, parentRef))
+        {
+            RemoveFlarePart(ref);
+            return false;
+        }
+        TeleportEntity(ref, tip, NULL_VECTOR, NULL_VECTOR);
+        if (!HasFlarePart(ref) || EntRefToEntIndex(parentRef) <= 0)
+        {
+            RemoveFlarePart(ref);
+            return false;
+        }
+    }
+    return true;
+}
+
+int CreateFlareLight(int parentRef, const float origin[3], const float tip[3], int color, float radius)
 {
     int entity = CreateEntityByName("light_dynamic");
     if (entity == -1)
     {
         return 0;
     }
+    int ref = EntIndexToEntRef(entity);
     char value[24];
     Format(value, sizeof(value), "%s 255", g_PaletteRGB[color]);
     DispatchKeyValue(entity, "_light", value);
@@ -961,40 +1028,11 @@ int CreateFlareLight(int parent, const float origin[3], const float tip[3], int 
     DispatchKeyValue(entity, "style", "0");
     FloatToString(radius, value, sizeof(value));
     DispatchKeyValue(entity, "distance", value);
-    int ref = SpawnFlarePart(entity, origin, parent, tip);
-    if (ref != 0)
-    {
-        AcceptEntityInput(entity, "TurnOn");
-    }
-    return ref;
-}
-
-int CreateFlareSprite(int parent, const float origin[3], const float tip[3], int color)
-{
-    int entity = CreateEntityByName("env_sprite");
-    if (entity == -1)
+    if (!SpawnFlarePart(ref, origin, parentRef, tip))
     {
         return 0;
     }
-    DispatchKeyValue(entity, "model", FLARE_SPRITE);
-    DispatchKeyValue(entity, "rendercolor", g_PaletteRGB[color]);
-    DispatchKeyValue(entity, "spawnflags", "1"); // Start on.
-    DispatchKeyValue(entity, "rendermode", "5"); // Additive.
-    DispatchKeyValue(entity, "renderamt", "110");
-    DispatchKeyValue(entity, "scale", "0.16");
-    return SpawnFlarePart(entity, origin, parent, tip);
-}
-
-int CreateFlareParticle(int parent, const float origin[3], const float tip[3])
-{
-    int entity = CreateEntityByName("info_particle_system");
-    if (entity == -1)
-    {
-        return 0;
-    }
-    DispatchKeyValue(entity, "effect_name", FLARE_PARTICLE);
-    int ref = SpawnFlarePart(entity, origin, parent, tip);
-    if (ref != 0 && !AcceptEntityInput(entity, "Start"))
+    if (!AcceptEntityInput(ref, "TurnOn") || !HasFlarePart(ref))
     {
         RemoveFlarePart(ref);
         return 0;
@@ -1002,13 +1040,52 @@ int CreateFlareParticle(int parent, const float origin[3], const float tip[3])
     return ref;
 }
 
-int CreateAuraSmoke(int parent, const float origin[3], const float tip[3], int color)
+int CreateFlareSprite(int parentRef, const float origin[3], const float tip[3], int color)
+{
+    int entity = CreateEntityByName("env_sprite");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    int ref = EntIndexToEntRef(entity);
+    DispatchKeyValue(entity, "model", FLARE_SPRITE);
+    DispatchKeyValue(entity, "rendercolor", g_PaletteRGB[color]);
+    DispatchKeyValue(entity, "spawnflags", "1"); // Start on.
+    DispatchKeyValue(entity, "rendermode", "5"); // Additive.
+    DispatchKeyValue(entity, "renderamt", "110");
+    DispatchKeyValue(entity, "scale", "0.16");
+    return SpawnFlarePart(ref, origin, parentRef, tip) ? ref : 0;
+}
+
+int CreateFlareParticle(int parentRef, const float origin[3], const float tip[3])
+{
+    int entity = CreateEntityByName("info_particle_system");
+    if (entity == -1)
+    {
+        return 0;
+    }
+    int ref = EntIndexToEntRef(entity);
+    DispatchKeyValue(entity, "effect_name", FLARE_PARTICLE);
+    if (!SpawnFlarePart(ref, origin, parentRef, tip))
+    {
+        return 0;
+    }
+    if (!AcceptEntityInput(ref, "Start") || !HasFlarePart(ref))
+    {
+        RemoveFlarePart(ref);
+        return 0;
+    }
+    return ref;
+}
+
+int CreateAuraSmoke(int parentRef, const float origin[3], const float tip[3], int color)
 {
     int entity = CreateEntityByName("env_steam");
     if (entity == -1)
     {
         return 0;
     }
+    int ref = EntIndexToEntRef(entity);
     DispatchKeyValue(entity, "angles", "-90 0 0");
     DispatchKeyValue(entity, "InitialState", "1");
     DispatchKeyValue(entity, "spawnflags", "1"); // Keep the tinted steam visible in darkness.
@@ -1020,7 +1097,7 @@ int CreateAuraSmoke(int parent, const float origin[3], const float tip[3], int c
     DispatchKeyValue(entity, "Speed", "26");
     DispatchKeyValue(entity, "JetLength", "34");
     DispatchKeyValue(entity, "Rate", "12");
-    return SpawnFlarePart(entity, origin, parent, tip);
+    return SpawnFlarePart(ref, origin, parentRef, tip) ? ref : 0;
 }
 
 void RemoveFlarePart(int ref)
@@ -1059,7 +1136,7 @@ FlareMode DestroyFlare(int index, bool cancelTimer = true)
     return flare.mode;
 }
 
-void ClearFlare(int ref)
+void ClearFlare(int ref, bool cancelTimer = true)
 {
     if (ref == 0)
     {
@@ -1070,15 +1147,19 @@ void ClearFlare(int ref)
     {
         return;
     }
-    FlareMode mode = DestroyFlare(index);
-    if (mode != Flare_Light)
+    if (DestroyFlare(index, cancelTimer) != Flare_Light)
     {
-        RefreshFlareAuras();
+        QueueFlareAuraRefresh();
+    }
+    if (g_Flares.Length == 0)
+    {
+        delete g_FlareLifecycleTimer;
     }
 }
 
 void ClearAllFlares()
 {
+    delete g_FlareLifecycleTimer;
     for (int index = g_Flares.Length - 1; index >= 0; index--)
     {
         DestroyFlare(index);
@@ -1088,15 +1169,88 @@ void ClearAllFlares()
 
 public Action Timer_FlareExpired(Handle timer, int ref)
 {
-    int index = g_Flares.FindValue(ref);
-    if (index != -1)
+    ClearFlare(ref, false);
+    return Plugin_Stop;
+}
+
+int CollectLivingHumanOrigins(float origins[MAXPLAYERS][3])
+{
+    int count = 0;
+    for (int client = 1; client <= MaxClients; client++)
     {
-        FlareMode mode = DestroyFlare(index, false);
-        if (mode != Flare_Light)
+        if (IsLivingSurvivor(client) && !IsFakeClient(client))
         {
-            RefreshFlareAuras();
+            GetClientAbsOrigin(client, origins[count++]);
         }
     }
+    return count;
+}
+
+bool IsFlareNearHuman(int root, const float origins[MAXPLAYERS][3], int count)
+{
+    float origin[3];
+    GetEntPropVector(root, Prop_Data, "m_vecAbsOrigin", origin);
+    for (int index = 0; index < count; index++)
+    {
+        if (GetVectorDistance(origin, origins[index], true) <= FLARE_DESPAWN_DISTANCE_SQUARED)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+public Action Timer_FlareLifecycle(Handle timer)
+{
+    float origins[MAXPLAYERS][3];
+    int humanCount = -1; // Collect positions once, if a thrown flare needs them.
+    float now = GetGameTime();
+    bool auraChanged;
+    Flare flare;
+    for (int index = g_Flares.Length - 1; index >= 0; index--)
+    {
+        g_Flares.GetArray(index, flare, sizeof(Flare));
+        int root = EntRefToEntIndex(flare.rootRef);
+        if (root == INVALID_ENT_REFERENCE)
+        {
+            auraChanged |= DestroyFlare(index) != Flare_Light;
+            continue;
+        }
+        if (flare.carrier != 0)
+        {
+            continue;
+        }
+        if (humanCount == -1)
+        {
+            humanCount = CollectLivingHumanOrigins(origins);
+        }
+        if (IsFlareNearHuman(root, origins, humanCount))
+        {
+            if (flare.awaySince != 0.0)
+            {
+                flare.awaySince = 0.0;
+                g_Flares.SetArray(index, flare, sizeof(Flare));
+            }
+        }
+        else if (flare.awaySince == 0.0)
+        {
+            flare.awaySince = now;
+            g_Flares.SetArray(index, flare, sizeof(Flare));
+        }
+        else if (now - flare.awaySince >= FLARE_DESPAWN_DELAY)
+        {
+            auraChanged |= DestroyFlare(index) != Flare_Light;
+        }
+    }
+    if (auraChanged)
+    {
+        QueueFlareAuraRefresh();
+    }
+    if (g_Flares.Length != 0)
+    {
+        return Plugin_Continue;
+    }
+    g_FlareLifecycleTimer = null;
     return Plugin_Stop;
 }
 
@@ -1142,8 +1296,29 @@ void ClearAuraTargets()
 
 void StopFlareAuras()
 {
+    // A pending frame callback can outlive a round or a map.
+    g_AuraRefreshGeneration++;
+    g_AuraRefreshQueued = false;
     delete g_AuraTimer;
     ClearAuraTargets();
+}
+
+void QueueFlareAuraRefresh()
+{
+    if (!g_AuraRefreshQueued)
+    {
+        g_AuraRefreshQueued = true;
+        RequestFrame(Frame_RefreshFlareAuras, g_AuraRefreshGeneration);
+    }
+}
+
+public void Frame_RefreshFlareAuras(int generation)
+{
+    if (generation == g_AuraRefreshGeneration)
+    {
+        g_AuraRefreshQueued = false;
+        RefreshFlareAuras();
+    }
 }
 
 void RefreshFlareAuras()
@@ -1160,7 +1335,7 @@ void RefreshFlareAuras()
 
 public Action Timer_FlareAuras(Handle timer)
 {
-    if (UpdateFlareAuras())
+    if (g_AuraRefreshQueued || UpdateFlareAuras())
     {
         return Plugin_Continue;
     }
@@ -1199,7 +1374,6 @@ bool UpdateFlareAuras()
         int root = EntRefToEntIndex(flare.rootRef);
         if (root == INVALID_ENT_REFERENCE)
         {
-            DestroyFlare(index);
             continue;
         }
         if (flare.carrier != 0)
@@ -1400,14 +1574,19 @@ bool GetCarryOrigin(int client, float origin[3])
     return attachment > 0 && GetEntityAttachment(client, attachment, origin, angles);
 }
 
-bool AttachCarriedFlare(int entity, int client)
+bool AttachFlarePartToPills(int ref, int clientRef, const char[] input)
 {
-    if (!ParentFlarePart(entity, client))
+    if (!ParentFlarePart(ref, clientRef))
     {
         return false;
     }
     SetVariantString(FLARE_ATTACHMENT);
-    if (!AcceptEntityInput(entity, "SetParentAttachment"))
+    return AcceptEntityInput(ref, input) && HasFlarePart(ref) && EntRefToEntIndex(clientRef) > 0;
+}
+
+bool AttachCarriedFlare(int ref, int clientRef)
+{
+    if (!AttachFlarePartToPills(ref, clientRef, "SetParentAttachment"))
     {
         return false;
     }
@@ -1434,7 +1613,7 @@ bool AttachCarriedFlare(int entity, int client)
         {{-1.54, -5.93, 7.30}, {14.0, -52.0, -94.0}} // Zoey
     };
     char model[PLATFORM_MAX_PATH];
-    GetClientModel(client, model, sizeof(model));
+    GetClientModel(EntRefToEntIndex(clientRef), model, sizeof(model));
     int pose = 0;
     for (int candidate = 1; candidate < sizeof(models); candidate++)
     {
@@ -1444,38 +1623,33 @@ bool AttachCarriedFlare(int entity, int client)
             break;
         }
     }
-    TeleportEntity(entity, poses[pose][0], poses[pose][1], NULL_VECTOR);
-    return true;
+    TeleportEntity(ref, poses[pose][0], poses[pose][1], NULL_VECTOR);
+    return HasFlarePart(ref) && EntRefToEntIndex(clientRef) > 0;
 }
 
-bool SetCarriedFlareVisibility(int client, const Flare flare)
+bool SetCarriedFlareVisibility(int clientRef, const Flare flare)
 {
-    int light = EntRefToEntIndex(flare.lightRef);
-    if (!ParentFlarePart(light, client))
-    {
-        return false;
-    }
-    SetVariantString(FLARE_ATTACHMENT);
-    if (!AcceptEntityInput(light, "SetParentAttachmentMaintainOffset"))
+    if (!AttachFlarePartToPills(flare.lightRef, clientRef, "SetParentAttachmentMaintainOffset"))
     {
         return false;
     }
 
     // The owner still receives the shared light, independently of the hidden visuals.
-    FilterCarriedFlareVisual(flare.rootRef, client);
-    FilterCarriedFlareVisual(flare.spriteRef, client);
-    if (flare.particleRef != 0)
-    {
-        FilterCarriedFlareVisual(flare.particleRef, client);
-    }
-    return true;
+    return FilterCarriedFlareVisual(flare.rootRef, clientRef)
+        && FilterCarriedFlareVisual(flare.spriteRef, clientRef)
+        && (flare.particleRef == 0 || FilterCarriedFlareVisual(flare.particleRef, clientRef));
 }
 
-void FilterCarriedFlareVisual(int ref, int client)
+bool FilterCarriedFlareVisual(int ref, int clientRef)
 {
     int entity = EntRefToEntIndex(ref);
+    int client = EntRefToEntIndex(clientRef);
+    if (entity <= MaxClients || client <= 0)
+    {
+        return false;
+    }
     SetEntPropEnt(entity, Prop_Data, "m_hOwnerEntity", client);
-    SDKHook(entity, SDKHook_SetTransmit, TransmitCarriedFlareVisual);
+    return SDKHookEx(entity, SDKHook_SetTransmit, TransmitCarriedFlareVisual);
 }
 
 public Action TransmitCarriedFlareVisual(int entity, int client)
@@ -1538,6 +1712,7 @@ int CreateFlarePhysicsCarrier(const float origin[3], const float angles[3])
     {
         return 0;
     }
+    int ref = EntIndexToEntRef(carrier);
     DispatchKeyValue(carrier, "model", FLARE_PHYSICS_MODEL);
     DispatchKeyValueVector(carrier, "angles", angles);
     DispatchKeyValue(carrier, "spawnflags", "8710"); // Server-side debris; no physics damage taken or pickup.
@@ -1546,31 +1721,28 @@ int CreateFlarePhysicsCarrier(const float origin[3], const float angles[3])
     DispatchKeyValue(carrier, "rendermode", "4"); // Transparent alpha keeps the parent networked.
     DispatchKeyValue(carrier, "renderamt", "0");
     DispatchKeyValue(carrier, "disableshadows", "1");
-    int ref = SpawnFlarePart(carrier, origin);
-    if (ref == 0)
+    if (!SpawnFlarePart(ref, origin))
     {
         return 0;
     }
-    if (GetEntityMoveType(carrier) != MOVETYPE_VPHYSICS)
+    if (GetEntityMoveType(ref) != MOVETYPE_VPHYSICS)
     {
         RemoveFlarePart(ref);
         return 0;
     }
-    SetEntProp(carrier, Prop_Data, "m_takedamage", 0, 1);
-    SDKHookEx(carrier, SDKHook_ShouldCollide, IgnoreFlareInTraces);
+    SetEntProp(ref, Prop_Data, "m_takedamage", 0, 1);
     return ref;
 }
 
-void StartThrownFlare(int root, const float velocity[3])
+bool StartThrownFlare(int rootRef, const float velocity[3])
 {
     // TeleportEntity with only velocity sets the rigid body's linear velocity at launch.
-    TeleportEntity(root, NULL_VECTOR, NULL_VECTOR, velocity);
+    TeleportEntity(rootRef, NULL_VECTOR, NULL_VECTOR, velocity);
+    if (!HasFlarePart(rootRef))
+    {
+        return false;
+    }
     SetVariantString("self.ApplyLocalAngularVelocityImpulse(Vector(300, 45, 70))");
-    AcceptEntityInput(root, "RunScriptCode");
-}
-
-public bool IgnoreFlareInTraces(int entity, int collisionGroup, int contentsMask, bool originalResult)
-{
-    // Gameplay traces query the entity. The rigid body still uses the VPhysics collision solver.
-    return false;
+    AcceptEntityInput(rootRef, "RunScriptCode");
+    return HasFlarePart(rootRef);
 }
